@@ -17,6 +17,9 @@ end MathRing
 /** Adds division. Not valid for all types (e.g. non-square matrices). */
 trait MathField[A] extends MathRing[A]:
   def div(a: A, b: A): A
+
+  /** True if dividing by `a` is an error. Override it if `a` can be zero without being equal to `zero`, as for a dual number. */
+  def isZero(a: A): Boolean = a == zero
 end MathField
 
 /** Adds real-valued power. */

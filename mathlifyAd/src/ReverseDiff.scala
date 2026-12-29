@@ -115,7 +115,7 @@ object ReverseDiff:
       case Fraction(n, d)           => binOp(n, d, Op.DivOp, _ / _, "÷")
       case Root(None, rad)          => unaryFn(rad, "sqrt")
       // nth root = rad ^ (1/deg). The tape must hold the exponent actually used, 1/deg, because the reverse pass reads it from there.
-      case Root(Some(Number(d)), rad) =>
+      case Root(Some(Number(d)), rad) if d != 0 =>
         go(rad).map { ri =>
           val inv = builder.add(Op.Const, 1.0 / d, Nil, (1.0 / d).toFmtString)
           builder.add(Op.PowOp, math.pow(builder.result(ri).value, 1.0 / d), List(ri, inv), "root")
@@ -157,10 +157,10 @@ object ReverseDiff:
       for
         li <- go(l)
         ri <- go(r)
-      yield
-        val lv = builder.result(li).value
-        val rv = builder.result(ri).value
-        builder.add(op, f(lv, rv), List(li, ri), label)
+        lv = builder.result(li).value
+        rv = builder.result(ri).value
+        _ <- Either.cond(op != Op.DivOp || rv != 0, (), "Division by zero")
+      yield builder.add(op, f(lv, rv), List(li, ri), label)
 
     def unaryFn(arg: MathExpr[Double], name: String): Either[String, Int] =
       for
@@ -237,8 +237,9 @@ object ReverseDiff:
           parsePrimaryExpr(rest).flatMap { case (ri, remaining) =>
             val lv = builder.result(left).value
             val rv = builder.result(ri).value
-            val idx = builder.add(Op.DivOp, lv / rv, List(left, ri), "÷")
-            parseMulRest(idx, remaining)
+            if rv == 0 then Left("Division by zero")
+            else parseMulRest(builder.add(Op.DivOp, lv / rv, List(left, ri), "÷"), remaining)
+            end if
           }
         case Operator("mod") :: rest if AppliedFunction.unapply(items).isEmpty =>
           for
@@ -309,8 +310,8 @@ object ReverseDiff:
             val List(li, ri) = node.parents: @unchecked
             val lv = tape(li).value
             val rv = tape(ri).value
-            pushAdj(steps, adjoints, li, adj * rv, i, s"∂(a×b)/∂a = b = ${rv.toFmtString}")
-            pushAdj(steps, adjoints, ri, adj * lv, i, s"∂(a×b)/∂b = a = ${lv.toFmtString}")
+            pushAdj(steps, adjoints, li, scale(adj, rv), i, s"∂(a×b)/∂a = b = ${rv.toFmtString}")
+            pushAdj(steps, adjoints, ri, scale(adj, lv), i, s"∂(a×b)/∂b = a = ${lv.toFmtString}")
 
           case Op.DivOp =>
             // d(a/b)/da = 1/b, d(a/b)/db = -a/b²
@@ -318,7 +319,8 @@ object ReverseDiff:
             val lv = tape(li).value
             val rv = tape(ri).value
             pushAdj(steps, adjoints, li, adj / rv, i, s"∂(a÷b)/∂a = 1/b = ${(1.0 / rv).toFmtString}")
-            pushAdj(steps, adjoints, ri, -adj * lv / (rv * rv), i, s"∂(a÷b)/∂b = −a/b² = ${(-lv / (rv * rv)).toFmtString}")
+            // In this order, because b * b and 1 / (b * b) can be out of range when the result is not
+            pushAdj(steps, adjoints, ri, scale(adj / rv, -node.value), i, s"∂(a÷b)/∂b = −a/b² = ${(-node.value / rv).toFmtString}")
 
           case Op.PowOp =>
             // d(a^b)/da = b*a^(b-1), d(a^b)/db = a^b * ln(a)
@@ -326,9 +328,10 @@ object ReverseDiff:
             val bv = tape(bi).value
             val ev = tape(ei).value
             val powResult = node.value
-            pushAdj(steps, adjoints, bi, adj * ev * math.pow(bv, ev - 1), i, s"∂(aᵇ)/∂a = b·a^(b−1)")
+            pushAdj(steps, adjoints, bi, scale(adj, if ev == 0 then 0.0 else ev * math.pow(bv, ev - 1)), i, s"∂(aᵇ)/∂a = b·a^(b−1)")
             if tape(ei).op != Op.Const then // Constant exponents have no gradient — they are not variables being differentiated
-              pushAdj(steps, adjoints, ei, adj * powResult * math.log(bv), i, s"∂(aᵇ)/∂b = aᵇ·ln(a)")
+              val slope = if bv == 0 && ev >= 0 then 0.0 else powResult * math.log(bv)
+              pushAdj(steps, adjoints, ei, scale(adj, slope), i, s"∂(aᵇ)/∂b = aᵇ·ln(a)")
             end if
 
           case Op.MinOp | Op.MaxOp =>
@@ -336,25 +339,28 @@ object ReverseDiff:
             val List(li, ri) = node.parents: @unchecked
             val (lv, rv) = (tape(li).value, tape(ri).value)
             val name = if node.op == Op.MinOp then "min" else "max"
-            val left = if lv == rv then 0.5 else if lv == node.value then 1.0 else 0.0
-            pushAdj(steps, adjoints, li, adj * left, i, s"∂$name(a,b)/∂a = ${left.toFmtString}")
-            pushAdj(steps, adjoints, ri, adj * (1.0 - left), i, s"∂$name(a,b)/∂b = ${(1.0 - left).toFmtString}")
+            val left = if node.value.isNaN then Double.NaN else if lv == rv then 0.5 else if lv == node.value then 1.0 else 0.0
+            pushAdj(steps, adjoints, li, scale(adj, left), i, s"∂$name(a,b)/∂a = ${left.toFmtString}")
+            pushAdj(steps, adjoints, ri, scale(adj, 1.0 - left), i, s"∂$name(a,b)/∂b = ${(1.0 - left).toFmtString}")
 
           case Op.ModOp =>
             // a mod b = a - b * floor(a/b), where floor(a/b) is constant between jumps
             val List(li, ri) = node.parents: @unchecked
             val quotient = math.rint((tape(li).value - node.value) / tape(ri).value)
             pushAdj(steps, adjoints, li, adj, i, "∂(a mod b)/∂a = 1")
-            pushAdj(steps, adjoints, ri, -adj * quotient, i, s"∂(a mod b)/∂b = −⌊a/b⌋ = ${(-quotient).toFmtString}")
+            pushAdj(steps, adjoints, ri, scale(adj, -quotient), i, s"∂(a mod b)/∂b = −⌊a/b⌋ = ${(-quotient).toFmtString}")
 
           case Op.Fn(fn) =>
             val List(pi) = node.parents: @unchecked
             val (slope, rule) = derivative(fn, tape(pi).value, node.value)
-            pushAdj(steps, adjoints, pi, adj * slope, i, rule)
+            pushAdj(steps, adjoints, pi, scale(adj, slope), i, rule)
       end if
     end for
     (adjoints, steps.toList)
   end reversePass
+
+  /** `adj * slope`, except that a slope of 0 wins over an infinite or NaN adjoint, as an adjoint of 0 does over the slope: `reversePass` skips those nodes. */
+  private def scale(adj: Double, slope: Double): Double = if slope == 0 then 0.0 else adj * slope
 
   /** The slope of `fn` at `a`, where its value is `value`, and the rule to display. */
   private def derivative(fn: UnaryOp, a: Double, value: Double): (Double, String) = fn match

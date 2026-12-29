@@ -17,7 +17,7 @@ object `package` extends ScalaJSModule, build.MathlifyPublishModule:
   object test extends TestScalaJSModule, TestModule.Munit:
     def scalaVersion = build.V.scalaVersion
     def scalaJSVersion = build.V.scalaJSVersion
-    def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
+    def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}", mvn"org.scalameta::munit-scalacheck::${build.V.munitScalaCheckVersion}")
     def moduleDeps = Seq(build.mathlifyAd)
     override def jsEnvConfig = JsEnvConfig.JsDom()
     override def sources = Task.Sources(moduleDir / os.up / "test" / "src")
@@ -32,7 +32,7 @@ object `package` extends ScalaJSModule, build.MathlifyPublishModule:
     override def sources = Task.Sources(moduleDir / os.up / "src")
 
     object test extends ScalaTests, TestModule.Munit:
-      def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
+      def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}", mvn"org.scalameta::munit-scalacheck::${build.V.munitScalaCheckVersion}")
       override def sources = Task.Sources(moduleDir / os.up / os.up / "test" / "src")
     end test
   end jvm

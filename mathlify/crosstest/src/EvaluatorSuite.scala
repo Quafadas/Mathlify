@@ -211,4 +211,13 @@ class EvaluatorSuite extends FunSuite:
     assertEqualsDouble(digamma(100), 4.600161852738087, 1e-13)
   }
 
+  test("consecutive signs, and signs before mod") {
+    // constant folding used to drop or misplace these
+    List("x - -3" -> 4.0, "x + -3" -> -2.0, "x - -x" -> 2.0, "-(2) + 3" -> 1.0, "-7 mod 3" -> 2.0, "2 * -3 + 4" -> -2.0, "2 - 3 - -4 - x" -> 2.0).foreach { (s, expected) =>
+      List(AsciiMath.translate(s), MathParser.parse(s)).foreach { parsed =>
+        assertEquals(parsed.map(Evaluator.eval(_, Map("x" -> 1.0))), Right(Numeric(expected)), s)
+      }
+    }
+  }
+
 end EvaluatorSuite
