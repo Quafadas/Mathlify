@@ -3,6 +3,11 @@
 //| - io.github.quafadas:sjsls_plugin_mill1_3.9:0.14.22
 //| - com.lihaoyi::mill-libs-scalajslib-config-1:$MILL_VERSION
 //| - com.lihaoyi::mill-contrib-buildinfo:$MILL_VERSION
+//| bspScriptIgnore:
+//| - node_modules/
+//| - .venv/
+//| - .claude/
+//| - .git/
 package build
 
 import mill.*, scalalib.*, publish.*
