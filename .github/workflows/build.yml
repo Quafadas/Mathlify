@@ -18,16 +18,30 @@ on:
 
 jobs:
   test:
-    name: Scala.js / munit
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      # Report every platform's result, even if one fails
+      fail-fast: false
+      matrix:
+        include:
+          - name: Format
+            command: mill.scalalib.scalafmt.ScalafmtModule/checkFormatAll __.sources
+          - name: JVM
+            command: mathlify.jvm.test + mathlifyAd.jvm.test
+          - name: Scala.js
+            command: mathlify.test + mathlify.js.test + mathlifyAd.test
+            jsdom: true
+          - name: Scala Native
+            command: mathlify.native.test
+          - name: Example app
+            command: appTest + example.assembleSite
+            browser: true
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: coursier/cache-action@v8
-      - name: Install required libraries
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgraphene-1.0-dev libavif-dev libnss3 libnspr4  libatk1.0-0  libatk-bridge2.0-0  libcups2  libdrm2  libxkbcommon0  libxcomposite1  libxdamage1  libxfixes3  libxrandr2  libgbm1 libasound2t64 libpango-1.0-0 libcairo2
-
 
       - name: Set up JDK 24
         uses: actions/setup-java@v5
@@ -36,11 +50,24 @@ jobs:
           distribution: temurin
 
       - uses: actions/setup-node@v4
+        if: matrix.jsdom || matrix.browser
         with:
           node-version: 22
-      - run: npm install -g terser
+
+      - name: Install npm dependencies (jsdom)
+        if: matrix.jsdom
+        run: npm ci
+
+      - name: Install terser
+        if: matrix.browser
+        run: npm install -g terser
+
+      - name: Install required libraries
+        if: matrix.browser
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgraphene-1.0-dev libavif-dev libnss3 libnspr4  libatk1.0-0  libatk-bridge2.0-0  libcups2  libdrm2  libxkbcommon0  libxcomposite1  libxdamage1  libxfixes3  libxrandr2  libgbm1 libasound2t64 libpango-1.0-0 libcairo2
 
       - name: Cache Playwright dependencies
+        if: matrix.browser
         id: cache-pw
         uses: actions/cache@v4
         with:
@@ -49,55 +76,26 @@ jobs:
           restore-keys: |
             playwright-${{ runner.os }}-
 
-
       - name: Install Playwright
-        if: steps.cache-pw.outputs.cache-hit != 'true'
+        if: matrix.browser && steps.cache-pw.outputs.cache-hit != 'true'
         run: ./mill PlaywrightSetup install chromium-headless-shell
 
-      - name: formatCheck
-        run: ./mill mill.scalalib.scalafmt.ScalafmtModule/checkFormatAll __.sources
+      - name: Run ${{ matrix.name }}
+        run: ./mill ${{ matrix.command }}
 
-      - name: Install npm dependencies (jsdom)
-        run: npm ci
-
-      - name: Compile (JS backward-compat)
-        run: ./mill mathlify.compile
-
-      - name: Compile (JVM cross-platform)
-        run: ./mill mathlify.jvm.compile
-
-      - name: Compile (JS cross-platform)
-        run: ./mill mathlify.js.compile
-
-      - name: Compile (Native cross-platform)
-        run: ./mill mathlify.native.compile
-
-      - name: Run tests (JS backward-compat)
-        run: ./mill mathlify.test
-
-      - name: Run tests (JVM cross-platform)
-        run: ./mill mathlify.jvm.test
-
-      - name: Run tests (JS cross-platform)
-        run: ./mill mathlify.js.test
-
-      - name: Run tests (Native cross-platform)
-        run: ./mill mathlify.native.test
-
-      - name: Run tests
-        run: ./mill appTest
-      - run: ./mill example.assembleSite
-
-
-      - if: github.ref == 'refs/heads/main'
+      - if: matrix.browser && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
           path: out/example/assembleSite.dest
 
-      - if: github.ref == 'refs/heads/main'
-        id: deployment
+  # Only deploy the site once every platform has passed
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - id: deployment
         uses: actions/deploy-pages@v4
-
 
   publish:
     if: github.repository == 'Quafadas/Mathlify' && contains(github.ref, 'refs/tags/')
