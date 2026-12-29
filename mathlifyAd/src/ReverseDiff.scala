@@ -101,9 +101,12 @@ object ReverseDiff:
       case Neg(inner) =>
         go(inner).flatMap(addFn(UnaryOp.Neg, _))
       case StepFunction(name, arg)       => StepFunction.constant(name, arg).map(v => builder.add(Op.Const, v, Nil, v.toFmtString))
-      case FunctionCall(name, List(arg)) => unaryFn(arg, name)
-      case Fraction(n, d)                => binOp(n, d, Op.DivOp, _ / _, "÷")
-      case Root(None, rad)               => unaryFn(rad, "sqrt")
+      case FunctionCall(name, List(arg)) =>
+        UnaryOp.reciprocals.get(name) match
+          case Some(other) => binOp(Number(1.0), FunctionCall(other, List(arg)), Op.DivOp, _ / _, "÷")
+          case None        => unaryFn(arg, name)
+      case Fraction(n, d)  => binOp(n, d, Op.DivOp, _ / _, "÷")
+      case Root(None, rad) => unaryFn(rad, "sqrt")
       // nth root = rad ^ (1/deg). The tape must hold the exponent actually used, 1/deg, because the reverse pass reads it from there.
       case Root(Some(Number(d)), rad) =>
         go(rad).map { ri =>
@@ -216,7 +219,7 @@ object ReverseDiff:
             parseMulRest(idx, remaining)
           }
         // Implicit multiplication: non-operator followed by parseable primary
-        case (head :: _) if !head.isInstanceOf[Operator] =>
+        case (head :: _) if !head.isInstanceOf[Operator] || AppliedFunction.unapply(items).isDefined =>
           parsePrimaryExpr(items).flatMap { case (ri, remaining) =>
             val lv = builder.result(left).value
             val rv = builder.result(ri).value
@@ -233,8 +236,8 @@ object ReverseDiff:
             (i, remaining) <- parsePrimaryExpr(rest)
             idx <- addFn(UnaryOp.Neg, i)
           yield (idx, remaining)
-        case AppliedFunction(name, arg, rest) =>
-          go(FunctionCall(name, List(arg))).map((_, rest))
+        case AppliedFunction(call, rest) =>
+          go(call).map((_, rest))
         case expr :: rest =>
           go(expr).map(idx => (idx, rest))
 
@@ -317,13 +320,25 @@ object ReverseDiff:
     case UnaryOp.Tan =>
       val c = math.cos(a)
       (1.0 / (c * c), "∂tan(a)/∂a = 1/cos²(a)")
-    case UnaryOp.Exp                => (value, s"∂exp(a)/∂a = exp(a) = ${value.toFmtString}")
-    case UnaryOp.Log                => (1.0 / a, s"∂log(a)/∂a = 1/a = ${(1.0 / a).toFmtString}")
-    case UnaryOp.Sqrt               => (1.0 / (2.0 * value), s"∂√a/∂a = 1/(2√a) = ${(1.0 / (2.0 * value)).toFmtString}")
+    case UnaryOp.Exp    => (value, s"∂exp(a)/∂a = exp(a) = ${value.toFmtString}")
+    case UnaryOp.Log    => (1.0 / a, s"∂log(a)/∂a = 1/a = ${(1.0 / a).toFmtString}")
+    case UnaryOp.Sqrt   => (1.0 / (2.0 * value), s"∂√a/∂a = 1/(2√a) = ${(1.0 / (2.0 * value)).toFmtString}")
+    case UnaryOp.Sinh   => (math.cosh(a), s"∂sinh(a)/∂a = cosh(a) = ${math.cosh(a).toFmtString}")
+    case UnaryOp.Cosh   => (math.sinh(a), s"∂cosh(a)/∂a = sinh(a) = ${math.sinh(a).toFmtString}")
+    case UnaryOp.Tanh   => (1.0 - value * value, s"∂tanh(a)/∂a = 1−tanh²(a) = ${(1.0 - value * value).toFmtString}")
+    case UnaryOp.Arcsin =>
+      val slope = 1.0 / math.sqrt(1.0 - a * a)
+      (slope, s"∂arcsin(a)/∂a = 1/√(1−a²) = ${slope.toFmtString}")
+    case UnaryOp.Arccos =>
+      val slope = -1.0 / math.sqrt(1.0 - a * a)
+      (slope, s"∂arccos(a)/∂a = −1/√(1−a²) = ${slope.toFmtString}")
+    case UnaryOp.Arctan =>
+      val slope = 1.0 / (1.0 + a * a)
+      (slope, s"∂arctan(a)/∂a = 1/(1+a²) = ${slope.toFmtString}")
     case UnaryOp.Abs | UnaryOp.Norm => // the same for scalars. At 0, where |a| has a kink, this uses the subgradient 0
       (math.signum(a), s"∂|a|/∂a = sign(a) = ${math.signum(a).toFmtString}")
     // Never reached: StepFunction replaces or rejects these while the tape is built
-    case UnaryOp.Floor | UnaryOp.Ceil => throw IllegalStateException(s"${fn.name} has no useful gradient")
+    case UnaryOp.Floor | UnaryOp.Ceil | UnaryOp.Sign => throw IllegalStateException(s"${fn.name} has no useful gradient")
 
   private def pushAdj(
       steps: scala.collection.mutable.ListBuffer[BackStep],

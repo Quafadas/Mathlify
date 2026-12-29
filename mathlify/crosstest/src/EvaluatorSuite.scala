@@ -58,4 +58,43 @@ class EvaluatorSuite extends FunSuite:
     }
   }
 
+  test("unary functions, in both parsers") {
+    val x = 0.6
+    List[(String, Double)](
+      "ln(x)" -> math.log(x),
+      "log(x)" -> math.log(x),
+      "log_2(x)" -> math.log(x) / math.log(2),
+      "sinh(x)" -> math.sinh(x),
+      "cosh(x)" -> math.cosh(x),
+      "tanh(x)" -> math.tanh(x),
+      "arcsin(x)" -> math.asin(x),
+      "acos(x)" -> math.acos(x),
+      "atan(x)" -> math.atan(x),
+      "sec(x)" -> 1 / math.cos(x),
+      "csc(x)" -> 1 / math.sin(x),
+      "cot(x)" -> 1 / math.tan(x),
+      "sech(x)" -> 1 / math.cosh(x),
+      "csch(x)" -> 1 / math.sinh(x),
+      "coth(x)" -> 1 / math.tanh(x),
+      "sgn(-x)" -> -1.0,
+      "2 ln(x)" -> 2 * math.log(x),
+      "x sin(x) cos(x)" -> x * math.sin(x) * math.cos(x),
+      "3 log_2(x) - 1" -> (3 * math.log(x) / math.log(2) - 1)
+    ).foreach { (s, expected) =>
+      List(AsciiMath.translate(s), MathParser.parse(s)).foreach { parsed =>
+        parsed.map(Evaluator.eval(_, Map("x" -> x))) match
+          case Right(Numeric(v)) => assertEqualsDouble(v, expected, 1e-12, s)
+          case other             => fail(s"$s: $other")
+      }
+    }
+  }
+
+  test("a pole is an error") {
+    assertEquals(AsciiMath.translate("csc(0)").map(Evaluator.eval(_)), Right(EvalError("Division by zero")))
+  }
+
+  test("log_2 without an argument is still a variable in MathParser") {
+    assertEquals(MathParser.parse("log_2").map(Evaluator.freeVars(_)), Right(Set("log_2")))
+  }
+
 end EvaluatorSuite

@@ -43,45 +43,77 @@ object Core:
     case Exp extends UnaryOp("exp")
     case Log extends UnaryOp("log")
     case Sqrt extends UnaryOp("sqrt")
+    case Sinh extends UnaryOp("sinh")
+    case Cosh extends UnaryOp("cosh")
+    case Tanh extends UnaryOp("tanh")
+
+    // These need a MathInverseTrig
+    case Arcsin extends UnaryOp("arcsin")
+    case Arccos extends UnaryOp("arccos")
+    case Arctan extends UnaryOp("arctan")
 
     // These need a MathPiecewise. Norm is separate from Abs because they differ for vectors and tensors.
     case Abs extends UnaryOp("abs")
     case Norm extends UnaryOp("norm")
     case Floor extends UnaryOp("floor")
     case Ceil extends UnaryOp("ceil")
+    case Sign extends UnaryOp("sgn")
 
     /** Compute this function in any algebra, or explain why the algebra can't. */
     def applyTo[A](a: A)(using alg: MathTrig[A]): Either[String, A] =
+      def unsupported = Left(s"$name is not supported for this type")
       def piecewise(f: MathPiecewise[A] => A): Either[String, A] = alg match
         case p: MathPiecewise[A] => Right(f(p))
-        case _                   => Left(s"$name is not supported for this type")
+        case _                   => unsupported
+      def inverse(f: MathInverseTrig[A] => A): Either[String, A] = alg match
+        case i: MathInverseTrig[A] => Right(f(i))
+        case _                     => unsupported
       this match
-        case Neg   => Right(alg.negate(a))
-        case Sin   => Right(alg.sin(a))
-        case Cos   => Right(alg.cos(a))
-        case Tan   => Right(alg.tan(a))
-        case Exp   => Right(alg.exp(a))
-        case Log   => Right(alg.log(a))
-        case Sqrt  => Right(alg.sqrt(a))
-        case Abs   => piecewise(_.abs(a))
-        case Norm  => piecewise(_.norm(a))
-        case Floor => piecewise(_.floor(a))
-        case Ceil  => piecewise(_.ceil(a))
+        case Neg    => Right(alg.negate(a))
+        case Sin    => Right(alg.sin(a))
+        case Cos    => Right(alg.cos(a))
+        case Tan    => Right(alg.tan(a))
+        case Exp    => Right(alg.exp(a))
+        case Log    => Right(alg.log(a))
+        case Sqrt   => Right(alg.sqrt(a))
+        case Sinh   => Right(alg.sinh(a))
+        case Cosh   => Right(alg.cosh(a))
+        case Tanh   => Right(alg.tanh(a))
+        case Arcsin => inverse(_.asin(a))
+        case Arccos => inverse(_.acos(a))
+        case Arctan => inverse(_.atan(a))
+        case Abs    => piecewise(_.abs(a))
+        case Norm   => piecewise(_.norm(a))
+        case Floor  => piecewise(_.floor(a))
+        case Ceil   => piecewise(_.ceil(a))
+        case Sign   => piecewise(_.sign(a))
       end match
     end applyTo
   end UnaryOp
 
   object UnaryOp:
-    /** Functions by the name used to call them. Negation is written as an operator, so it isn't one. */
-    val functions: Map[String, UnaryOp] = values.filterNot(_ == Neg).map(op => op.name -> op).toMap
+    /** Functions by the names used to call them. Negation is written as an operator, so it isn't one. `log` is the natural logarithm. */
+    val functions: Map[String, UnaryOp] =
+      values.filterNot(_ == Neg).map(op => op.name -> op).toMap ++ Map("ln" -> Log, "asin" -> Arcsin, "acos" -> Arccos, "atan" -> Arctan)
+
+    /** Functions computed as one over another, e.g. `sec` as 1/cos. */
+    val reciprocals: Map[String, String] =
+      Map("sec" -> "cos", "csc" -> "sin", "cot" -> "tan", "sech" -> "cosh", "csch" -> "sinh", "coth" -> "tanh")
+
+    def isFunction(name: String): Boolean = functions.contains(name) || reciprocals.contains(name)
   end UnaryOp
 
-  /** Matches a known function applied to a bracketed argument at the start of an AsciiMath sequence, e.g. `sin (x) ...`, giving its name, its argument and the rest. */
+  /** Matches a known function applied to a bracketed argument at the start of a sequence, e.g. `sin (x) ...` or `log_2 (x) ...`, giving the call and the rest. */
   private[mathlify] object AppliedFunction:
-    def unapply[A](items: List[MathExpr[A]]): Option[(String, MathExpr[A], List[MathExpr[A]])] = items match
-      case Operator(f) :: BracketGroup("(", ")", arg) :: rest if UnaryOp.functions.contains(f) => Some((f, arg, rest))
-      case Symbol(f) :: BracketGroup("(", ")", arg) :: rest if UnaryOp.functions.contains(f)   => Some((f, arg, rest))
-      case _                                                                                   => None
+    def unapply[A](items: List[MathExpr[A]]): Option[(MathExpr[A], List[MathExpr[A]])] = items match
+      case head :: BracketGroup("(", ")", arg) :: rest => apply(head, arg).map((_, rest))
+      case _                                           => None
+
+    private def apply[A](function: MathExpr[A], arg: MathExpr[A]): Option[MathExpr[A]] = function match
+      case Operator(f) if UnaryOp.isFunction(f) => Some(FunctionCall(f, List(arg)))
+      case Symbol(f) if UnaryOp.isFunction(f)   => Some(FunctionCall(f, List(arg)))
+      case Subscript(Operator("log"), base)     => Some(Div(FunctionCall("log", List(arg)), FunctionCall("log", List(base))))
+      case _                                    => None
   end AppliedFunction
 
   enum BinaryOp:
@@ -170,10 +202,13 @@ object Core:
     yield Binary(op, a, b)
 
   private def call(name: String, arg: MathExpr[Double]): Result[Core] =
-    for
-      op <- UnaryOp.functions.get(name).toRight(s"Unknown function: $name")
-      a <- elaborate(arg)
-    yield Unary(op, a)
+    UnaryOp.reciprocals.get(name) match
+      case Some(other) => call(other, arg).map(Binary(DivOp, Lit(1.0), _))
+      case None        =>
+        for
+          op <- UnaryOp.functions.get(name).toRight(s"Unknown function: $name")
+          a <- elaborate(arg)
+        yield Unary(op, a)
 
   private def subscript(base: MathExpr[Double], sub: MathExpr[Double]): Result[Core] = (base, sub) match
     case (Symbol(b), Number(n)) if n.isWhole => Right(Var(s"${b}_${n.toLong}"))
@@ -213,12 +248,12 @@ object Core:
   end productOf
 
   // AsciiMath emits some operands as operators, e.g. `2 sin(x)`.
-  private def startsOperand(op: String): Boolean = UnaryOp.functions.contains(op) || constants.contains(op)
+  private def startsOperand(op: String): Boolean = UnaryOp.isFunction(op) || constants.contains(op)
 
   private def primary(items: Items): Result[(Core, Items)] = items match
     case Nil                                                                        => Left("Unexpected end of expression")
     case Operator("-") :: rest                                                      => primary(rest).map((e, more) => (Unary(NegOp, e), more))
-    case AppliedFunction(f, arg, rest)                                              => call(f, arg).map((_, rest))
+    case AppliedFunction(e, rest)                                                   => elaborate(e).map((_, rest))
     case Symbol(f) :: BracketGroup("(", ")", arg) :: rest if !constants.contains(f) => call(f, arg).map((_, rest))
     case head :: rest                                                               => elaborate(head).map((_, rest))
 

@@ -32,9 +32,22 @@ trait MathTrig[A] extends MathPow[A]:
   def exp(a: A): A
   def log(a: A): A
   def sqrt(a: A): A
+
+  // Defined from exp, so that existing instances keep working. Override them where the type has something faster or more accurate.
+  def sinh(a: A): A = div(minus(exp(a), exp(negate(a))), fromDouble(2))
+  def cosh(a: A): A = div(plus(exp(a), exp(negate(a))), fromDouble(2))
+  // 1 - 2/(e^2a + 1), which does not overflow for large a
+  def tanh(a: A): A = minus(one, div(fromDouble(2), plus(exp(times(fromDouble(2), a)), one)))
 end MathTrig
 
-/** Adds absolute value, norm, floor and ceiling.
+/** Adds the inverse trigonometric functions. Optional, like [[MathPiecewise]]. */
+trait MathInverseTrig[A] extends MathTrig[A]:
+  def asin(a: A): A
+  def acos(a: A): A
+  def atan(a: A): A
+end MathInverseTrig
+
+/** Adds absolute value, norm, floor, ceiling and sign.
   *
   * Optional: with a plain [[MathTrig]], expressions using these operations are reported as unsupported.
   */
@@ -43,12 +56,15 @@ trait MathPiecewise[A] extends MathTrig[A]:
   def floor(a: A): A
   def ceil(a: A): A
 
+  /** -1, 0 or 1. */
+  def sign(a: A): A
+
   /** For a scalar this is the absolute value. Override it for vectors and tensors. */
   def norm(a: A): A = abs(a)
 end MathPiecewise
 
 object MathTrig:
-  given MathPiecewise[Double] with
+  given MathPiecewise[Double] with MathInverseTrig[Double] with
     val zero = 0.0
     val one = 1.0
     def fromLong(n: Long) = n.toDouble
@@ -68,6 +84,13 @@ object MathTrig:
     def abs(a: Double) = scala.math.abs(a)
     def floor(a: Double) = scala.math.floor(a)
     def ceil(a: Double) = scala.math.ceil(a)
+    def sign(a: Double) = scala.math.signum(a)
+    def asin(a: Double) = scala.math.asin(a)
+    def acos(a: Double) = scala.math.acos(a)
+    def atan(a: Double) = scala.math.atan(a)
+    override def sinh(a: Double) = scala.math.sinh(a)
+    override def cosh(a: Double) = scala.math.cosh(a)
+    override def tanh(a: Double) = scala.math.tanh(a)
   end given
 end MathTrig
 

@@ -232,4 +232,43 @@ class ReverseDiffSuite extends FunSuite:
     assertGrad(gradExpr("root(n)(x)", Map("x" -> 8.0, "n" -> 3.0)), 2.0, Map("x" -> 1.0 / 12.0, "n" -> -2.0 * math.log(8.0) / 9.0))
   }
 
+  test("reverse: gradients of the new unary functions") {
+    // compared with a central difference
+    val x = 0.6
+    val h = 1e-6
+    List(
+      "sinh(x)",
+      "cosh(x)",
+      "tanh(x)",
+      "arcsin(x)",
+      "arccos(x)",
+      "arctan(x)",
+      "ln(x)",
+      "log_2(x)",
+      "sec(x)",
+      "csc(x)",
+      "cot(x)",
+      "sech(x)",
+      "csch(x)",
+      "coth(x)",
+      "2 tanh(x^2)"
+    )
+      .foreach { s =>
+        def f(at: Double) = AsciiMath.translate(s).map(Evaluator.eval(_, Map("x" -> at))) match
+          case Right(Numeric(v)) => v
+          case other             => fail(s"$s: $other")
+        gradExpr(s, Map("x" -> x)) match
+          case Right(r) =>
+            assertEqualsDouble(r.value, f(x), 1e-12, s)
+            assertEqualsDouble(r.partials("x"), (f(x + h) - f(x - h)) / (2 * h), 1e-7, s)
+          case Left(m) => fail(s"$s: $m")
+        end match
+      }
+  }
+
+  test("reverse: sgn of a variable is an error, sgn of a constant is not") {
+    assert(gradExpr("sgn(x)", Map("x" -> 1.0)).left.exists(_.startsWith("sgn has no useful gradient")))
+    assertGrad(gradExpr("sgn(-2) * x", Map("x" -> 5.0)), -5.0, Map("x" -> -1.0))
+  }
+
 end ReverseDiffSuite
