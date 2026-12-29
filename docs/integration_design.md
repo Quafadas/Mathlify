@@ -80,6 +80,24 @@ sealed trait EvalResult[+A]
 | **Evaluate with indices** | `TensorEvaluator.eval[A](expr, env, sizes, order)(using MathTrig[A])` | Computes an expression with indices for tensors with any type of element. A slow but simple reference. |
 | **Evaluate on a backend** | `TensorBackend.eval(expr, env, sizes, order)(using TensorBackend[In, T])` | The same with whole arrays. A backend implements the few operations in `TensorBackend`; `ReferenceBackend` is the simplest one. |
 | **Gradient with indices** | `TensorReverseDiff.gradient(expr, env, sizes, wrt)(using TensorBackend[In, T])` | In `mathlify-ad`. Reverse mode on any backend, for expressions whose result is a number. Gamma and factorials are not supported yet. |
+| **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. |
+
+For example, one step of training a neural network with one hidden layer, in the browser or on the JVM:
+
+```scala
+import mathlify.*
+import mathlify.VecxtBackend.given
+import vecxt.all.*
+
+// x and y are the data, and the rest are parameters
+val loss = AsciiMath.translate("sum_i (sum_k v_k tanh(sum_j W_kj x_ij + b_k) + c - y_i)^2").flatMap(Core.elaborate(_))
+
+def step(parameters: Map[String, NDArray[Double]], data: Map[String, NDArray[Double]]) =
+  for
+    expr <- loss
+    g <- TensorReverseDiff.gradient(expr, parameters ++ data, wrt = Some(parameters.keySet))
+  yield parameters.map((name, p) => name -> (p - g.partials(name) * 0.05))
+```
 
 #### Indices and sums
 

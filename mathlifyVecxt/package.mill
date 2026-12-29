@@ -1,0 +1,42 @@
+package build.mathlifyVecxt
+
+import mill.*, scalalib.*, scalajslib.*
+import mill.scalajslib.api.*
+
+// ── mathlify-vecxt: expressions with indices on vecxt's NDArray (JVM + JS) ────
+// vecxt's JVM version uses the Vector API, so programs need `--add-modules jdk.incubator.vector`.
+
+object `package` extends ScalaJSModule, build.MathlifyPublishModule:
+  def scalaVersion = build.V.scalaVersion
+  def scalaJSVersion = build.V.scalaJSVersion
+  def mvnDeps = Seq(build.V.vecxt)
+  def moduleDeps = Seq(build.mathlify)
+  override def artifactName = Task("mathlify-vecxt")
+  override def sources = Task.Sources(moduleDir / "src")
+
+  object test extends TestScalaJSModule, TestModule.Munit:
+    def scalaVersion = build.V.scalaVersion
+    def scalaJSVersion = build.V.scalaJSVersion
+    def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}", mvn"org.scalameta::munit-scalacheck::${build.V.munitScalaCheckVersion}")
+    def moduleDeps = Seq(build.mathlifyVecxt, build.mathlifyAd, build.mathlifyAd.test)
+    override def jsEnvConfig = JsEnvConfig.JsDom()
+    override def sources = Task.Sources(moduleDir / os.up / "test" / "src")
+  end test
+
+  // ── JVM sub-module ────────────────────────────────────────────────────────
+  object jvm extends ScalaModule, build.MathlifyPublishModule:
+    def scalaVersion = build.V.scalaVersion
+    def mvnDeps = Seq(build.V.vecxt)
+    def moduleDeps = Seq(build.mathlify.jvm)
+    override def artifactName = Task("mathlify-vecxt")
+    override def sources = Task.Sources(moduleDir / os.up / "src")
+
+    object test extends ScalaTests, TestModule.Munit:
+      def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}", mvn"org.scalameta::munit-scalacheck::${build.V.munitScalaCheckVersion}")
+      override def moduleDeps = super.moduleDeps ++ Seq(build.mathlifyAd.jvm, build.mathlifyAd.jvm.test)
+      override def sources = Task.Sources(moduleDir / os.up / os.up / "test" / "src")
+      override def forkArgs = super.forkArgs() ++ Seq("--add-modules", "jdk.incubator.vector")
+    end test
+  end jvm
+
+end `package`
