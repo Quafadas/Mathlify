@@ -47,7 +47,7 @@ object NotationPage:
   end random
 
   private def evaluate(in: Inputs) =
-    IndexNotation.parse(in.formula).flatMap(IndexNotation.evaluate(_, Nil, Some(random(in)), i => in.sizes.getOrElse(i, defaultSize(i))))
+    mathlify.Line.parse(in.formula).flatMap(IndexNotation.evaluate(_, Nil, Some(random(in)), i => in.sizes.getOrElse(i, defaultSize(i))))
 
   def render(): HtmlElement =
     val inputs = Var(Inputs(examples.head.formula, Map.empty, whole = true, seed = 1))

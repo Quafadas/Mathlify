@@ -6,21 +6,22 @@ import mathlify.Core.{Axis, BinaryOp, UnaryOp}
 /** Evaluates lines such as `C_ik = sum_j A_ij B_jk`, and explains where each element of the answer comes from. */
 object IndexNotation:
 
-  /** One line. The indices are those of the result, in the order written on the left. */
-  case class Line(name: Option[String], indices: List[String], expr: Core):
-    def label: String = name.getOrElse("Answer")
+  extension (line: Line)
+    def label: String = line.name.getOrElse("Answer")
+
+    /** The indices that are summed over. */
     def summed: List[String] =
       def go(e: Core): List[String] = e match
         case Core.SumOver(axis, body) => axis.name :: go(body)
         case Core.Unary(_, arg)       => go(arg)
         case Core.Binary(_, l, r)     => go(l) ++ go(r)
         case _                        => Nil
-      go(expr).distinct
+      go(line.expr).distinct
     end summed
-  end Line
+  end extension
 
   case class Answer(line: Line, sizes: Map[Axis, Int], value: Tensor.Dense[Double]):
-    private def at(position: List[Int]): Map[Axis, Int] = line.indices.map(Axis(_)).zip(position).toMap
+    private def at(position: List[Int]): Map[Axis, Int] = line.axes.zip(position).toMap
 
     /** The elements that this element of the answer is computed from. */
     def used(position: List[Int]): Set[(String, List[Int])] = IndexNotation.used(line.expr, at(position), sizes)
@@ -42,51 +43,6 @@ object IndexNotation:
         case _         => None
   end Worksheet
 
-  // ── Parsing ───────────────────────────────────────────────────────────────
-
-  def parse(text: String): Either[String, List[Line]] =
-    val lines = text.linesIterator.map(_.trim).filter(_.nonEmpty).toList
-    val parsed = lines.zipWithIndex.map((line, n) => parseLine(line).left.map(m => if lines.size == 1 then m else s"Line ${n + 1}: $m"))
-    parsed.collectFirst { case Left(m) => m }.toLeft(parsed.collect { case Right(l) => l }).flatMap {
-      case Nil => Left("Write a formula, such as C_ik = sum_j A_ij B_jk")
-      case all => checkNames(all).toLeft(all)
-    }
-  end parse
-
-  private def parseLine(line: String): Either[String, Line] =
-    def core(text: String) = AsciiMath.translate(text).flatMap(Core.elaborate(_))
-    line.split("=", -1).map(_.trim).toList match
-      case List(right)       => core(right).map(e => Line(None, Core.freeAxes(e).map(_.name), e))
-      case List(left, right) =>
-        for
-          target <- core(left).left.map(m => s"Left of the =: $m")
-          (name, indices) <- target match
-            case Core.Var(name)           => Right(name -> Nil)
-            case Core.Indexed(name, axes) => Right(name -> axes.map(_.name))
-            case _                        => Left("The left of the = should be a name, such as C_ik")
-          expr <- core(right)
-          _ <- checkIndices(name, indices, Core.freeAxes(expr).map(_.name)).toLeft(())
-        yield Line(Some(name), indices, expr)
-      case _ => Left("There should be only one = on a line")
-    end match
-  end parseLine
-
-  private def checkIndices(name: String, left: List[String], right: List[String]): Option[String] =
-    def missing = right.find(!left.contains(_)).map(i => s"$i is only on the right. Either sum over it, or add it to the left: ${name}_${(left :+ i).mkString}")
-    def extra = left.find(!right.contains(_)).map(i => s"$i is on the left, but nothing on the right has it")
-    def repeated = left.diff(left.distinct).headOption.map(i => s"$i is on the left twice")
-    repeated.orElse(missing).orElse(extra)
-  end checkIndices
-
-  private def checkNames(lines: List[Line]): Option[String] =
-    val names = lines.map(_.name)
-    lines.zipWithIndex.flatMap { (line, n) =>
-      val twice = line.name.filter(name => names.take(n).contains(Some(name))).map(name => s"Line ${n + 1}: $name is already defined")
-      val early = Core.freeVars(line.expr).find(v => names.drop(n).contains(Some(v))).map(v => s"Line ${n + 1}: $v is used before it is defined")
-      twice.orElse(early)
-    }.headOption
-  end checkNames
-
   // ── Shapes ────────────────────────────────────────────────────────────────
 
   /** Each use of a variable, with its indices. */
@@ -99,6 +55,31 @@ object IndexNotation:
     case Core.Unary(_, arg)       => uses(arg)
     case Core.Binary(_, l, r)     => uses(l) ++ uses(r)
 
+  /** The same for several lines. An index only means the same thing within its line, so each comes with the number of the line. */
+  def uses(lines: List[Line]): List[(String, List[(Int, Axis)])] = lines.zipWithIndex.flatMap { (line, n) =>
+    (uses(line.expr) ++ line.name.map(_ -> line.axes)).map((name, axes) => name -> axes.map((n, _)))
+  }
+
+  /** Either an axis of a variable, or an index that one is written with. */
+  private type Place[I] = Either[(String, Int), I]
+
+  /** Whatever is known about a place also holds for the places that it is lined up with. */
+  private def spread[I, V](uses: List[(String, List[I])], known: Map[Place[I], V]): Map[Place[I], V] =
+    val links: List[(Place[I], Place[I])] = uses.flatMap((v, indices) => indices.zipWithIndex.map((i, k) => (Left((v, k)), Right(i))))
+
+    @annotation.tailrec
+    def go(known: Map[Place[I], V]): Map[Place[I], V] =
+      val more = links.flatMap((a, b) => known.get(a).map(b -> _) ++ known.get(b).map(a -> _)).filterNot((place, _) => known.contains(place))
+      if more.isEmpty then known else go(more.toMap ++ known)
+      end if
+    end go
+    go(known)
+  end spread
+
+  /** Every axis that is lined up with one of these, including those. */
+  def alignedWith(lines: List[Line], axes: Set[(String, Int)]): Set[(String, Int)] =
+    spread(uses(lines), axes.map(axis => Left(axis) -> ()).toMap).keySet.collect { case Left(axis) => axis }
+
   /** The shape of every variable, given that everything written with the same index has the same size.
     *
     * @param known
@@ -109,28 +90,17 @@ object IndexNotation:
     *   the shapes, and the indices for which `size` was needed
     */
   def shapes[I](uses: List[(String, List[I])], known: Map[String, List[Int]])(name: I => String, size: String => Int): (Map[String, List[Int]], List[(String, Int)]) =
-    // Either an axis of a variable, or an index that one is written with
-    type Place = Either[(String, Int), I]
-    val links: List[(Place, Place)] = uses.flatMap((v, indices) => indices.zipWithIndex.map((i, k) => (Left((v, k)), Right(i))))
-
     @annotation.tailrec
-    def spread(sizes: Map[Place, Int]): Map[Place, Int] =
-      val more = links.flatMap((a, b) => sizes.get(a).map(b -> _) ++ sizes.get(b).map(a -> _)).filterNot((place, _) => sizes.contains(place))
-      if more.isEmpty then sizes else spread(more.toMap ++ sizes)
-      end if
-    end spread
-
-    @annotation.tailrec
-    def fill(sizes: Map[Place, Int], asked: List[(String, Int)]): (Map[Place, Int], List[(String, Int)]) =
+    def fill(sizes: Map[Place[I], Int], asked: List[(String, Int)]): (Map[Place[I], Int], List[(String, Int)]) =
       uses.flatMap(_._2).find(i => !sizes.contains(Right(i))) match
         case None    => (sizes, asked)
         case Some(i) =>
           val chosen = size(name(i))
-          fill(spread(sizes.updated(Right(i), chosen)), (asked :+ (name(i) -> chosen)).distinct)
+          fill(spread(uses, sizes.updated(Right(i), chosen)), (asked :+ (name(i) -> chosen)).distinct)
     end fill
 
-    val fixed: Map[Place, Int] = known.flatMap((v, shape) => shape.zipWithIndex.map((n, k) => Left((v, k)) -> n))
-    val (sizes, asked) = fill(spread(fixed), Nil)
+    val fixed: Map[Place[I], Int] = known.flatMap((v, shape) => shape.zipWithIndex.map((n, k) => Left((v, k)) -> n))
+    val (sizes, asked) = fill(spread(uses, fixed), Nil)
     (uses.reverse.map((v, indices) => v -> indices.indices.toList.map(k => sizes(Left((v, k))))).toMap ++ known, asked)
   end shapes
 
@@ -151,17 +121,12 @@ object IndexNotation:
       size: String => Int = _ => 1
   ): Either[String, Worksheet] =
     val defined = lines.flatMap(_.name)
-    val names = lines.flatMap(l => Core.freeVars(l.expr)).distinct.filterNot(defined.contains)
+    val names = Line.freeVars(lines)
     val known = fixed.toMap
     val clash = defined.find(known.contains).map(n => s"$n already has a value, so call the answer something else")
     val unknown = if make.isDefined then None else names.find(!known.contains(_)).map(n => s"$n has no value. You can use ${known.keys.toList.sorted.mkString(" and ")}")
 
-    // An index only means the same thing within its line
-    val all = lines.zipWithIndex.flatMap { (line, n) =>
-      val left = line.name.map(_ -> line.indices.map(i => (n, Axis(i))))
-      uses(line.expr).map((v, axes) => v -> axes.map((n, _))) ++ left
-    }
-    val (inferred, asked) = shapes(all, known.view.mapValues(_.shape).toMap)(_._2.name, size)
+    val (inferred, asked) = shapes(uses(lines), known.view.mapValues(_.shape).toMap)(_._2.name, size)
 
     for
       _ <- clash.orElse(unknown).toLeft(())

@@ -18,17 +18,43 @@ object Training:
     )
   end Data
 
+  /** What a line of the network does.
+    *
+    * @param trains
+    *   the parameters that this line is the first to use
+    * @param uses
+    *   the data and earlier lines that it uses
+    * @param rowAxis
+    *   which axis of the result, if any, has one position for each row of data
+    */
+  case class Layer(line: Line, trains: List[String], uses: List[String], rowAxis: Option[Int])
+
   /** @param asked
     *   the indices whose size isn't given by the data, with the size used
     */
-  case class Problem(data: Data, loss: Core, prediction: Core, start: Arrays, indices: Map[String, String], asked: List[(String, Int)])
+  case class Problem(data: Data, layers: List[Layer], indices: Map[String, String], asked: List[(String, Int)]):
+    val lines: List[Line] = layers.map(_.line)
+  end Problem
 
   /** @param losses
     *   the loss before the first step, and after each one
+    * @param values
+    *   the value of each line. The last is the loss.
     */
-  case class State(problem: Problem, parameters: Arrays, gradient: Arrays, losses: Vector[Double], predictions: Vector[Double]):
+  case class State(problem: Problem, parameters: Arrays, gradient: Arrays, losses: Vector[Double], values: List[NDArray[Double]]):
     def loss: Double = losses.last
     def steps: Int = losses.size - 1
+
+    /** The results that have numbers for each row of data: the name of each number, and its value in every row. */
+    def perRow: List[List[(String, Vector[Double])]] =
+      problem.layers.zip(values).dropRight(1).collect {
+        case (Layer(line, _, _, Some(axis)), value) if value.ndim <= 2 =>
+          val name = line.name.getOrElse("")
+          val rows = 0 until value.shape(axis)
+          if value.ndim == 1 then List(name -> rows.map(value(_)).toVector)
+          else (0 until value.shape(1 - axis)).toList.map(k => s"$name${k + 1}" -> rows.map(i => if axis == 0 then value(i, k) else value(k, i)).toVector)
+          end if
+      }
   end State
 
   val defaultSize = 4
@@ -51,38 +77,34 @@ object Training:
     end if
   end parseData
 
-  def parseFormula(text: String): Either[String, Core] = AsciiMath.translate(text).flatMap(Core.elaborate(_))
-
-  /** Work out the parameters of `loss`, and give them random values. */
-  def start(data: Data, loss: Core, prediction: Core, sizes: Map[String, Int], seed: Int): Either[String, State] =
-    val used = IndexNotation.uses(loss)
-    val (all, asked) = IndexNotation.shapes(used, data.arrays.view.mapValues(_.shape.toList).toMap)(_.name, sizes.getOrElse(_, defaultSize))
-    val shapes = all -- data.arrays.keys
-    if shapes.isEmpty then Left("The loss has no parameters to train: every letter other than x and y is one")
+  /** Work out the parameters of the network, and give them random values. The last line is the loss. */
+  def start(data: Data, lines: List[Line], sizes: Map[String, Int], seed: Int): Either[String, State] =
+    val used = IndexNotation.uses(lines)
+    val (all, asked) = IndexNotation.shapes(used, data.arrays.view.mapValues(_.shape.toList).toMap)(_._2.name, sizes.getOrElse(_, defaultSize))
+    val parameters = Line.freeVars(lines).filterNot(data.arrays.contains)
+    val rowAxes = IndexNotation.alignedWith(lines, Set("x" -> 0, "y" -> 0))
+    val layers = lines.zipWithIndex.map { (line, n) =>
+      val before = Line.freeVars(lines.take(n))
+      val (trained, other) = Core.freeVars(line.expr).partition(parameters.contains)
+      Layer(line, trained.filterNot(before.contains), other, line.name.flatMap(name => line.indices.indices.find(k => rowAxes.contains(name -> k))))
+    }
+    if parameters.isEmpty then Left("There are no parameters to train: every letter that isn't x, y or defined by a line is one")
     else
       val random = scala.util.Random(seed)
-      val values = shapes.toList
-        .sortBy(_._1)
-        .map { (name, shape) =>
-          def value() = random.nextDouble() - 0.5
-          name -> (if shape.isEmpty then NDArray.scalar(value()) else NDArray(Array.fill(shape.product)(value()), shape.toArray))
-        }
-        .toMap
-      val indices = used.reverse.collect { case (name, axes) if axes.nonEmpty => name -> axes.map(_.name).mkString }.toMap
-      evaluate(Problem(data, loss, prediction, values, indices, asked), values, Vector.empty)
+      val values = parameters.sorted.map { name =>
+        def value() = random.nextDouble() - 0.5
+        val shape = all(name)
+        name -> (if shape.isEmpty then NDArray.scalar(value()) else NDArray(Array.fill(shape.product)(value()), shape.toArray))
+      }.toMap
+      val indices = used.reverse.collect { case (name, axes) if axes.nonEmpty => name -> axes.map(_._2.name).mkString }.toMap
+      evaluate(Problem(data, layers, indices, asked), values, Vector.empty)
     end if
   end start
 
   private def evaluate(problem: Problem, parameters: Arrays, losses: Vector[Double]): Either[String, State] =
-    val env = parameters ++ problem.data.arrays
-    for
-      g <- TensorReverseDiff.gradient(problem.loss, env, wrt = Some(parameters.keySet)).left.map(m => s"Loss: $m")
-      p <- TensorBackend.eval(problem.prediction, env).left.map(m => s"Prediction: $m")
-      rows = problem.data.rows.size
-      _ <- Either.cond(p.shape.toList == List(rows), (), s"Prediction: this should give one number for each of the $rows rows, so its only index outside a sum should be i")
-    yield State(problem, parameters, g.partials, losses :+ g.value.data(0), p.toArray.toVector)
-    end for
-  end evaluate
+    TensorReverseDiff
+      .gradientLines(problem.lines, parameters ++ problem.data.arrays, wrt = Some(parameters.keySet))
+      .map(g => State(problem, parameters, g.partials, losses :+ g.value.data(0), g.values))
 
   /** Move every parameter a little way downhill. */
   def step(state: State, learningRate: Double): Either[String, State] =

@@ -31,16 +31,33 @@ object TensorReverseDiff:
   def gradient[In, T](expr: Core, env: Map[String, In], sizes: Map[String, Int] = Map.empty, wrt: Option[Set[String]] = None)(using
       backend: TensorBackend[In, T]
   ): Either[String, Gradient[In]] =
-    val used = freeVars(expr)
+    gradientLines(List(Line(expr)), env, sizes, wrt).map(g => Gradient(g.value, g.partials))
+
+  /** @param values
+    *   the value of every line
+    * @param partials
+    *   the derivatives of the last line, as in [[Gradient]]
+    */
+  case class LinesGradient[In](values: List[In], partials: Map[String, In]):
+    def value: In = values.last
+  end LinesGradient
+
+  /** The same for a calculation in several steps, the last of which gives a number. Each line is computed and differentiated once, however often it is used.
+    *
+    * @param wrt
+    *   the variables to differentiate by, which can't be names that the lines define. By default, all of them.
+    */
+  def gradientLines[In, T](lines: List[Line], env: Map[String, In], sizes: Map[String, Int] = Map.empty, wrt: Option[Set[String]] = None)(using
+      backend: TensorBackend[In, T]
+  ): Either[String, LinesGradient[In]] =
+    val used = Line.freeVars(lines)
     val variables = wrt.fold(used)(names => used.filter(names))
     for
+      _ <- Line.check(lines)
       _ <- wrt.flatMap(_.find(!used.contains(_))).map(name => s"$name is not in the expression").toLeft(())
-      _ <- freeAxes(expr) match
-        case Nil  => Right(())
-        case axes => Left(s"Only a number can be differentiated, but the result has the indices ${axes.map(_.name).mkString("(", ", ", ")")}. Sum over them first")
-      extents <- TensorEvaluator.extents(expr, env.view.mapValues(backend.shape).toMap, sizes)
-      root <- TensorBackend.trace(expr, env, extents)
-      adjoints <- backward(root, variables.toSet, extents)
+      _ <- Line.within(lines.size - 1, lines.size)(checkScalar(lines.last))
+      steps <- TensorBackend.traceLines(lines, env, sizes)
+      adjoints <- backwardLines(steps, variables.toSet)
     yield
       val partials = variables.map { name =>
         val shape = backend.shape(env(name))
@@ -48,15 +65,40 @@ object TensorReverseDiff:
         val adjoint = adjoints.getOrElse(name, axes.zip(shape).foldLeft(backend.literal(0)) { case (zero, (axis, size)) => backend.repeat(zero, axis, size) })
         name -> backend.write(adjoint, axes)
       }
-      Gradient(backend.write(root.value, Nil), partials.toMap)
+      LinesGradient(steps.map(_.result), partials.toMap)
     end for
-  end gradient
+  end gradientLines
+
+  private def checkScalar(line: Line): Either[String, Unit] = freeAxes(line.expr) match
+    case Nil  => Right(())
+    case axes => Left(s"Only a number can be differentiated, but the result has the indices ${axes.map(_.name).mkString("(", ", ", ")")}. Sum over them first")
+
+  /** The adjoint of each variable that the last line depends on, with `positional` axes. */
+  private def backwardLines[In, T](steps: List[TensorBackend.Step[In, T]], variables: Set[String])(using backend: TensorBackend[In, T]): Either[String, Map[String, T]] =
+    // Everything that varies: the variables, and the lines that depend on them
+    val varying = steps.foldLeft(variables)((names, step) => if freeVars(step.line.expr).exists(names) then names ++ step.line.name else names)
+    val last = steps.size - 1
+    steps.zipWithIndex.foldRight[Either[String, Map[String, T]]](Right(Map.empty)) { case ((step, n), acc) =>
+      acc.flatMap { adjoints =>
+        val adjoint =
+          if n == last then Some(backend.literal(1))
+          else step.line.name.flatMap(adjoints.get).map(backend.scatter(_, positional(step.line.axes.size), step.line.axes))
+        adjoint.fold(Right(adjoints)) { a =>
+          Line.within(n, steps.size)(backward(step.node, a, varying, step.extents)).flatMap { more =>
+            more.foldLeft[Either[String, Map[String, T]]](Right(adjoints)) { case (all, (name, b)) =>
+              all.flatMap(m => m.get(name).fold(Right(b))(a => backend.binary(BinaryOp.Add, a, b)).map(m.updated(name, _)))
+            }
+          }
+        }
+      }
+    }
+  end backwardLines
 
   /** Names for the axes of a variable itself, as each use of it can have different indices. */
   private def positional(rank: Int): List[Axis] = List.tabulate(rank)(k => Axis(k.toString, -1))
 
-  /** The adjoint of each variable that the result depends on, with `positional` axes. */
-  private def backward[In, T](root: Node[T], variables: Set[String], extents: Map[Axis, Int])(using backend: TensorBackend[In, T]): Either[String, Map[String, T]] =
+  /** The adjoint of each variable that `root` depends on, with `positional` axes, given that of `root`. */
+  private def backward[In, T](root: Node[T], start: T, variables: Set[String], extents: Map[Axis, Int])(using backend: TensorBackend[In, T]): Either[String, Map[String, T]] =
     boundary:
       def get[X](result: Either[String, X]): X = result.fold(m => break(Left(m)), identity)
       def num(v: Double): T = backend.literal(v)
@@ -148,7 +190,7 @@ object TensorReverseDiff:
             end if
           case _ => ()
 
-      go(root, one)
+      go(root, start)
       Right(adjoints)
   end backward
 end TensorReverseDiff
