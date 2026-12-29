@@ -99,4 +99,25 @@ class ReverseADPageTest extends PlaywrightTestBase:
     assert(resultText.contains("31"), s"Expected ∂f/∂y=31, got: $resultText")
   }
 
+  test("an expression without a gradient shows why, and recovers when it is fixed") {
+    openReverseADPage()
+    page.getByLabel("AsciiMath").fill("floor(x)")
+    val error = page.locator(".gradient-error")
+    error.waitFor()
+    assert(error.textContent().contains("floor has no useful gradient"), s"Unexpected message: ${error.textContent()}")
+    assert(page.locator(".derivative-result").count() == 0, "Expected no gradient alongside the error")
+    assert(page.locator(".step-controls").count() == 0, "Expected no step controls alongside the error")
+
+    page.getByLabel("AsciiMath").fill("|x|")
+    page.locator(".derivative-result").waitFor()
+    assert(error.count() == 0, "Expected the error to go away")
+  }
+
+  test("an unset variable still prompts for a value rather than showing an error") {
+    openReverseADPage()
+    page.getByLabel("AsciiMath").fill("x + z")
+    page.getByText("Set all variable values to compute the gradient.").waitFor()
+    assert(page.locator(".gradient-error").count() == 0, "Expected no error while a variable is unset")
+  }
+
 end ReverseADPageTest
