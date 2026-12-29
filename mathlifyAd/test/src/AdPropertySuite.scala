@@ -48,6 +48,7 @@ class AdPropertySuite extends ScalaCheckSuite:
             case Tan                     => math.cos(args(0)).abs > away
             case Gamma                   => args(0) > away || (args(0) - args(0).round).abs > away
             case _                       => true
+          end match
         case _ => true)
     }
 
@@ -111,6 +112,7 @@ class AdPropertySuite extends ScalaCheckSuite:
           def slope(name: String, h: Double): Double =
             def at(x: Double) = coreValue(e, env.updated(name, x)).getOrElse(Double.NaN)
             (at(env(name) + h) - at(env(name) - h)) / (2 * h)
+          end slope
           val slopes = env.keys.toList.map(name => (name, slope(name, 1e-5), slope(name, 2e-5)))
           val usable = slopes.forall((_, a, b) => (a - b).abs <= 1e-5 * (1 + a.abs))
           (isRegular(r.tape) && usable) ==> all(slopes.map { (name, numerical, _) =>

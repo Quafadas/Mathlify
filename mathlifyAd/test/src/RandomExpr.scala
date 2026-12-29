@@ -63,6 +63,7 @@ object RandomExpr:
       count <- Gen.choose(1, 3)
       rest <- Gen.listOfN(count, next)
     yield ExprSeq(first ++ rest.flatten)
+    end for
   end sequence
 
   private def envOf(value: Gen[Double]): Gen[Env] = Gen.listOfN(variables.size, value).map(variables.zip(_).toMap)
@@ -91,19 +92,19 @@ object RandomExpr:
 
   /** The same node with other subexpressions, in the order given by `subexpressions`. */
   private def rebuild(e: Expr, subs: List[Expr]): Expr = (e, subs) match
-    case (_: Add[?], List(a, b))           => Add(a, b)
-    case (_: Sub[?], List(a, b))           => Sub(a, b)
-    case (_: Mul[?], List(a, b))           => Mul(a, b)
-    case (_: Div[?], List(a, b))           => Div(a, b)
-    case (_: Fraction[?], List(a, b))      => Fraction(a, b)
-    case (_: Pow[?], List(a, b))           => Pow(a, b)
-    case (_: Superscript[?], List(a, b))   => Superscript(a, b)
-    case (_: Neg[?], List(a))              => Neg(a)
-    case (_: Group[?], List(a))            => Group(a)
-    case (BracketGroup(o, c, _), List(a))  => BracketGroup(o, c, a)
-    case (_: Root[?], a :: d)              => Root(d.headOption, a)
-    case (FunctionCall(f, _), args)        => FunctionCall(f, args)
-    case (ExprSeq(items), _)               =>
+    case (_: Add[?], List(a, b))          => Add(a, b)
+    case (_: Sub[?], List(a, b))          => Sub(a, b)
+    case (_: Mul[?], List(a, b))          => Mul(a, b)
+    case (_: Div[?], List(a, b))          => Div(a, b)
+    case (_: Fraction[?], List(a, b))     => Fraction(a, b)
+    case (_: Pow[?], List(a, b))          => Pow(a, b)
+    case (_: Superscript[?], List(a, b))  => Superscript(a, b)
+    case (_: Neg[?], List(a))             => Neg(a)
+    case (_: Group[?], List(a))           => Group(a)
+    case (BracketGroup(o, c, _), List(a)) => BracketGroup(o, c, a)
+    case (_: Root[?], a :: d)             => Root(d.headOption, a)
+    case (FunctionCall(f, _), args)       => FunctionCall(f, args)
+    case (ExprSeq(items), _)              =>
       val replacements = subs.iterator
       ExprSeq(items.map { case o: Operator => o; case _ => replacements.next() })
     case _ => e
@@ -116,6 +117,7 @@ object RandomExpr:
       val leaves = if subs.isEmpty then LazyList.empty else LazyList(Symbol("x"), Symbol("y"))
       // a part of a sequence can be a comma list, which means nothing by itself
       LazyList.from(subs).filterNot { case ExprSeq(items) => items.contains(Operator(",")); case _ => false } ++ leaves ++ inside
+    end simpler
     simpler(e)
   }
   given Shrink[Env] = Shrink.shrinkAny
