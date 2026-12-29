@@ -42,12 +42,20 @@ object ForwardDiff:
       private def unary(a: Jet[Double], result: Jet[Double]): Jet[Double] =
         Jet(result.real, a.infinitesimal.zip(result.infinitesimal).map((d, r) => if d == 0.0 then 0.0 else r))
 
-      // Multi-dimensional power rule: computes ∂(a^b)/∂xᵢ for each dimension i
       def pow(a: Jet[Double], b: Jet[Double]): Jet[Double] =
-        val v = scala.math.pow(a.real, b.real)
-        val baseSlope = if b.real == 0.0 then 0.0 else b.real * scala.math.pow(a.real, b.real - 1.0)
-        val exponentSlope = if a.real == 0.0 && b.real >= 0.0 then 0.0 else v * scala.math.log(a.real)
-        Jet(v, a.infinitesimal.zip(b.infinitesimal).map((da, db) => scale(baseSlope, da) + scale(exponentSlope, db)))
+        val isConstantExponent = b.infinitesimal.forall(_ == 0.0)
+        val result =
+          if a.real > 0.0 then a.pow(b)
+          else if isConstantExponent && b.real.isValidInt && (b.real > 0.0 || (b.real < 0.0 && a.real != 0.0)) then a.pow(b.real.toInt)
+          else
+            // Spire's pow takes log(a), so here it gives NaN for everything, or throws. Only the slope in the exponent is undefined.
+            val v = scala.math.pow(a.real, b.real)
+            val baseSlope = if b.real == 0.0 then 0.0 else b.real * scala.math.pow(a.real, b.real - 1.0)
+            val exponentSlope = if a.real == 0.0 && b.real >= 0.0 then 0.0 else v * scala.math.log(a.real)
+            Jet(v, a.infinitesimal.zip(b.infinitesimal).map((da, db) => scale(baseSlope, da) + scale(exponentSlope, db)))
+        // The value as computed without derivatives, and 0 for variables in neither a nor b
+        val partials = Array.tabulate(n)(k => if a.infinitesimal(k) == 0.0 && b.infinitesimal(k) == 0.0 then 0.0 else result.infinitesimal(k))
+        Jet(scala.math.pow(a.real, b.real), partials)
       end pow
 
       def sin(a: Jet[Double]): Jet[Double] = unary(a, spire.math.sin(a))
@@ -72,23 +80,23 @@ object ForwardDiff:
         chain(a, v, v * SpecialFunctions.digamma(a.real))
       end gamma
 
-      // At 0, where |a| has a kink, this uses the subgradient 0
-      def abs(a: Jet[Double]): Jet[Double] = chain(a, scala.math.abs(a.real), scala.math.signum(a.real))
+      // At 0, where |a| has a kink, this uses the subgradient 0, where Spire uses 1
+      def abs(a: Jet[Double]): Jet[Double] = if a.real == 0.0 then Jet(0.0) else a.abs
 
-      // The slope of the selected argument. Where they are equal, the average, which is consistent with a slope of 0 for |a| at 0
+      // Spire has no min or max for Jet. The slope of the selected argument. Where they are equal, the average, which is consistent with a slope of 0 for |a| at 0
       private def select(a: Jet[Double], b: Jet[Double], first: Boolean): Jet[Double] =
         if a.real.isNaN || b.real.isNaN then Jet(Double.NaN, a.infinitesimal.map(_ => Double.NaN))
-        else if a.real == b.real then Jet(a.real, a.infinitesimal.zip(b.infinitesimal).map((x, y) => (x + y) / 2))
+        else if a.real == b.real then (a + b) / 2.0
         else if first then a
         else b
       def min(a: Jet[Double], b: Jet[Double]): Jet[Double] = select(a, b, a.real < b.real)
       def max(a: Jet[Double], b: Jet[Double]): Jet[Double] = select(a, b, a.real > b.real)
 
-      // a mod b = a - b * floor(a/b), where floor(a/b) is constant between jumps
+      // a mod b = a - q * b, where q = floor(a/b) is constant between jumps. Not Spire's %, whose partials are wrong: it also takes the floor of the partials of a/b.
       override def mod(a: Jet[Double], b: Jet[Double]): Jet[Double] =
         val v = summon[MathPiecewise[Double]].mod(a.real, b.real)
         val quotient = scala.math.rint((a.real - v) / b.real)
-        Jet(v, a.infinitesimal.zip(b.infinitesimal).map((x, y) => x - scale(quotient, y)))
+        Jet(v, (a - b * quotient).infinitesimal)
       end mod
 
       // Never reached: liftToJet replaces or rejects these.
