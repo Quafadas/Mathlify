@@ -20,7 +20,7 @@ object `package` extends ScalaModule with TestModule.Munit with BuildInfo:
   }
 
   def mvnDeps = Seq(
-    mvn"org.scalameta::munit::1.2.4",
+    mvn"org.scalameta::munit::${build.V.munitVersion}",
     mvn"com.microsoft.playwright:playwright:${build.V.playwrightVersion}",
     mvn"com.microsoft.playwright:driver-bundle:${build.V.playwrightVersion}"
   )

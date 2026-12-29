@@ -5,8 +5,9 @@ permissions:
   pages: write
   id-token: write
 
+# Deployments from main share one group. Each pull request gets its own, so that they don't cancel each other.
 concurrency:
-  group: "pages"
+  group: ${{ github.ref == 'refs/heads/main' && 'pages' || github.ref }}
   cancel-in-progress: true
 
 on:
@@ -29,7 +30,7 @@ jobs:
 
 
       - name: Set up JDK 24
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: "24"
           distribution: temurin
