@@ -31,7 +31,7 @@ object ForwardDiff:
       def minus(a: Jet[Double], b: Jet[Double]): Jet[Double] = a - b
       def times(a: Jet[Double], b: Jet[Double]): Jet[Double] = a * b
       def negate(a: Jet[Double]): Jet[Double] = -a
-      // Spire computes the real part as (a * b) / (b * b), which rounds differently from evaluating without derivatives
+      // Spire computes the value as a * (1 / b), which rounds twice: 49 / 49 is 0.9999999999999999. The partials are Spire's.
       def div(a: Jet[Double], b: Jet[Double]): Jet[Double] = Jet(a.real / b.real, (a / b).infinitesimal)
       override def isZero(a: Jet[Double]): Boolean = a.real == 0.0
 
