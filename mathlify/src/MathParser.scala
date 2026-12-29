@@ -10,7 +10,8 @@ object MathParser:
 
   def number(using P[Any]): P[MathExpr[Double]] =
     import fastparse.NoWhitespace.*
-    P((CharsWhileIn("0-9") ~ ("." ~ CharsWhileIn("0-9")).?).!).map { s =>
+    def exponent = P(CharIn("eE") ~ CharIn("+\\-").? ~ CharsWhileIn("0-9"))
+    P((CharsWhileIn("0-9") ~ ("." ~ CharsWhileIn("0-9")).? ~ exponent.?).!).map { s =>
       Number(s.toDouble)
     }
   end number

@@ -40,4 +40,22 @@ class EvaluatorSuite extends FunSuite:
     }
   }
 
+  test("asin, acos and atan are functions, not a times sin, cos and tan") {
+    List("asin(x)", "acos(x)", "atan(x)", "asinh(x)", "acosh(x)", "atanh(x)").foreach { s =>
+      val name = s.takeWhile(_ != '(')
+      AsciiMath.translate(s) match
+        case Right(MathExpr.ExprSeq(MathExpr.Operator(op) :: _ :: Nil)) => assertEquals(op, s"arc${name.drop(1)}")
+        case other                                                      => fail(s"$s: $other")
+      end match
+    }
+    assertEquals(AsciiMath.translate("a tan(x)").map(Evaluator.freeVars(_)), Right(Set("a", "x")))
+  }
+
+  test("constant folding agrees with evaluation for every function") {
+    Core.UnaryOp.functions.foreach { (name, op) =>
+      val call = MathExpr.FunctionCall(name, List(MathExpr.Number(0.7)))
+      assertEquals(Evaluator.foldConstants(call), op.applyTo(0.7).fold(fail(_), MathExpr.Number(_)), name)
+    }
+  }
+
 end EvaluatorSuite

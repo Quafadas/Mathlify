@@ -1,6 +1,7 @@
 package mathlify
 
 import MathExpr.*
+import Core.{AppliedFunction, UnaryOp}
 
 /** Reverse-mode (backpropagation) automatic differentiation.
   *
@@ -22,8 +23,8 @@ object ReverseDiff:
   enum Op:
     case Const // literal constant
     case Var(name: String) // input variable
-    case AddOp, SubOp, MulOp, DivOp, PowOp, NegOp
-    case SinOp, CosOp, TanOp, ExpOp, LogOp, SqrtOp, AbsOp
+    case AddOp, SubOp, MulOp, DivOp, PowOp
+    case Fn(function: UnaryOp) // negation, sin, log...
   end Op
 
   /** A single node in the computation tape. */
@@ -72,7 +73,6 @@ object ReverseDiff:
       env: Map[String, Double]
   ): Either[String, (Vector[TapeNode], Int)] =
     val builder = new TapeBuilder
-    val knownFunctions: Set[String] = Set("sin", "cos", "tan", "exp", "log", "sqrt")
 
     def go(e: MathExpr[Double]): Either[String, Int] = e match
       case Number(v)      => Right(builder.add(Op.Const, v, Nil, v.toFmtString))
@@ -99,9 +99,7 @@ object ReverseDiff:
           val ev = builder.result(ei).value
           builder.add(Op.PowOp, math.pow(bv, ev), List(bi, ei), "pow")
       case Neg(inner) =>
-        go(inner).map { i =>
-          builder.add(Op.NegOp, -builder.result(i).value, List(i), "neg")
-        }
+        go(inner).flatMap(addFn(UnaryOp.Neg, _))
       case StepFunction(name, arg)       => StepFunction.constant(name, arg).map(v => builder.add(Op.Const, v, Nil, v.toFmtString))
       case FunctionCall(name, List(arg)) => unaryFn(arg, name)
       case Fraction(n, d)                => binOp(n, d, Op.DivOp, _ / _, "÷")
@@ -154,19 +152,14 @@ object ReverseDiff:
         builder.add(op, f(lv, rv), List(li, ri), label)
 
     def unaryFn(arg: MathExpr[Double], name: String): Either[String, Int] =
-      go(arg).map { i =>
-        val v = builder.result(i).value
-        val (op, result) = name match
-          case "sin"          => (Op.SinOp, math.sin(v))
-          case "cos"          => (Op.CosOp, math.cos(v))
-          case "tan"          => (Op.TanOp, math.tan(v))
-          case "exp"          => (Op.ExpOp, math.exp(v))
-          case "log"          => (Op.LogOp, math.log(v))
-          case "sqrt"         => (Op.SqrtOp, math.sqrt(v))
-          case "abs" | "norm" => (Op.AbsOp, math.abs(v)) // the same for scalars
-          case other          => (Op.Const, Double.NaN) // will error
-        builder.add(op, result, List(i), name)
-      }
+      for
+        fn <- UnaryOp.functions.get(name).toRight(s"Unsupported function: $name")
+        i <- go(arg)
+        idx <- addFn(fn, i)
+      yield idx
+
+    def addFn(fn: UnaryOp, arg: Int): Either[String, Int] =
+      fn.applyTo(builder.result(arg).value).map(v => builder.add(Op.Fn(fn), v, List(arg), fn.name))
 
     // ── ExprSeq handling (infix parsing with operator precedence) ─────────
 
@@ -236,39 +229,12 @@ object ReverseDiff:
       items match
         case Nil                   => Left("Unexpected end of expression")
         case Operator("-") :: rest =>
-          parsePrimaryExpr(rest).map { case (i, remaining) =>
-            val v = builder.result(i).value
-            val idx = builder.add(Op.NegOp, -v, List(i), "neg")
-            (idx, remaining)
-          }
-        case Operator(fname) :: (bg @ BracketGroup("(", ")", _)) :: rest if knownFunctions.contains(fname) =>
-          go(bg).flatMap { argIdx =>
-            val v = builder.result(argIdx).value
-            val (op, result) = fname match
-              case "sin"  => (Op.SinOp, math.sin(v))
-              case "cos"  => (Op.CosOp, math.cos(v))
-              case "tan"  => (Op.TanOp, math.tan(v))
-              case "exp"  => (Op.ExpOp, math.exp(v))
-              case "log"  => (Op.LogOp, math.log(v))
-              case "sqrt" => (Op.SqrtOp, math.sqrt(v))
-              case _      => (Op.Const, Double.NaN)
-            val idx = builder.add(op, result, List(argIdx), fname)
-            Right((idx, rest))
-          }
-        case Symbol(fname) :: (bg @ BracketGroup("(", ")", _)) :: rest if knownFunctions.contains(fname) =>
-          go(bg).flatMap { argIdx =>
-            val v = builder.result(argIdx).value
-            val (op, result) = fname match
-              case "sin"  => (Op.SinOp, math.sin(v))
-              case "cos"  => (Op.CosOp, math.cos(v))
-              case "tan"  => (Op.TanOp, math.tan(v))
-              case "exp"  => (Op.ExpOp, math.exp(v))
-              case "log"  => (Op.LogOp, math.log(v))
-              case "sqrt" => (Op.SqrtOp, math.sqrt(v))
-              case _      => (Op.Const, Double.NaN)
-            val idx = builder.add(op, result, List(argIdx), fname)
-            Right((idx, rest))
-          }
+          for
+            (i, remaining) <- parsePrimaryExpr(rest)
+            idx <- addFn(UnaryOp.Neg, i)
+          yield (idx, remaining)
+        case AppliedFunction(name, arg, rest) =>
+          go(FunctionCall(name, List(arg))).map((_, rest))
         case expr :: rest =>
           go(expr).map(idx => (idx, rest))
 
@@ -334,48 +300,30 @@ object ReverseDiff:
               pushAdj(steps, adjoints, ei, adj * powResult * math.log(bv), i, s"∂(aᵇ)/∂b = aᵇ·ln(a)")
             end if
 
-          case Op.NegOp =>
+          case Op.Fn(fn) =>
             val List(pi) = node.parents: @unchecked
-            pushAdj(steps, adjoints, pi, -adj, i, "∂(−a)/∂a = −1")
-
-          case Op.SinOp =>
-            val List(pi) = node.parents: @unchecked
-            val pv = tape(pi).value
-            pushAdj(steps, adjoints, pi, adj * math.cos(pv), i, s"∂sin(a)/∂a = cos(a) = ${math.cos(pv).toFmtString}")
-
-          case Op.CosOp =>
-            val List(pi) = node.parents: @unchecked
-            val pv = tape(pi).value
-            pushAdj(steps, adjoints, pi, -adj * math.sin(pv), i, s"∂cos(a)/∂a = −sin(a) = ${(-math.sin(pv)).toFmtString}")
-
-          case Op.TanOp =>
-            val List(pi) = node.parents: @unchecked
-            val pv = tape(pi).value
-            val c = math.cos(pv)
-            pushAdj(steps, adjoints, pi, adj / (c * c), i, s"∂tan(a)/∂a = 1/cos²(a)")
-
-          case Op.ExpOp =>
-            val List(pi) = node.parents: @unchecked
-            pushAdj(steps, adjoints, pi, adj * node.value, i, s"∂exp(a)/∂a = exp(a) = ${node.value.toFmtString}")
-
-          case Op.LogOp =>
-            val List(pi) = node.parents: @unchecked
-            val pv = tape(pi).value
-            pushAdj(steps, adjoints, pi, adj / pv, i, s"∂log(a)/∂a = 1/a = ${(1.0 / pv).toFmtString}")
-
-          case Op.SqrtOp =>
-            val List(pi) = node.parents: @unchecked
-            pushAdj(steps, adjoints, pi, adj / (2.0 * node.value), i, s"∂√a/∂a = 1/(2√a) = ${(1.0 / (2.0 * node.value)).toFmtString}")
-
-          case Op.AbsOp =>
-            // At 0, where |a| has a kink, this uses the subgradient 0
-            val List(pi) = node.parents: @unchecked
-            val sign = math.signum(tape(pi).value)
-            pushAdj(steps, adjoints, pi, adj * sign, i, s"∂|a|/∂a = sign(a) = ${sign.toFmtString}")
+            val (slope, rule) = derivative(fn, tape(pi).value, node.value)
+            pushAdj(steps, adjoints, pi, adj * slope, i, rule)
       end if
     end for
     (adjoints, steps.toList)
   end reversePass
+
+  /** The slope of `fn` at `a`, where its value is `value`, and the rule to display. */
+  private def derivative(fn: UnaryOp, a: Double, value: Double): (Double, String) = fn match
+    case UnaryOp.Neg => (-1.0, "∂(−a)/∂a = −1")
+    case UnaryOp.Sin => (math.cos(a), s"∂sin(a)/∂a = cos(a) = ${math.cos(a).toFmtString}")
+    case UnaryOp.Cos => (-math.sin(a), s"∂cos(a)/∂a = −sin(a) = ${(-math.sin(a)).toFmtString}")
+    case UnaryOp.Tan =>
+      val c = math.cos(a)
+      (1.0 / (c * c), "∂tan(a)/∂a = 1/cos²(a)")
+    case UnaryOp.Exp                => (value, s"∂exp(a)/∂a = exp(a) = ${value.toFmtString}")
+    case UnaryOp.Log                => (1.0 / a, s"∂log(a)/∂a = 1/a = ${(1.0 / a).toFmtString}")
+    case UnaryOp.Sqrt               => (1.0 / (2.0 * value), s"∂√a/∂a = 1/(2√a) = ${(1.0 / (2.0 * value)).toFmtString}")
+    case UnaryOp.Abs | UnaryOp.Norm => // the same for scalars. At 0, where |a| has a kink, this uses the subgradient 0
+      (math.signum(a), s"∂|a|/∂a = sign(a) = ${math.signum(a).toFmtString}")
+    // Never reached: StepFunction replaces or rejects these while the tape is built
+    case UnaryOp.Floor | UnaryOp.Ceil => throw IllegalStateException(s"${fn.name} has no useful gradient")
 
   private def pushAdj(
       steps: scala.collection.mutable.ListBuffer[BackStep],

@@ -220,14 +220,12 @@ object ReverseADPage:
         case mathlify.ReverseDiff.Op.MulOp  => "×"
         case mathlify.ReverseDiff.Op.DivOp  => "÷"
         case mathlify.ReverseDiff.Op.PowOp  => "^"
-        case mathlify.ReverseDiff.Op.NegOp  => "−()"
-        case mathlify.ReverseDiff.Op.SinOp  => "sin"
-        case mathlify.ReverseDiff.Op.CosOp  => "cos"
-        case mathlify.ReverseDiff.Op.TanOp  => "tan"
-        case mathlify.ReverseDiff.Op.ExpOp  => "exp"
-        case mathlify.ReverseDiff.Op.LogOp  => "log"
-        case mathlify.ReverseDiff.Op.SqrtOp => "√"
-        case mathlify.ReverseDiff.Op.AbsOp  => "|·|"
+        case mathlify.ReverseDiff.Op.Fn(fn) =>
+          fn match
+            case mathlify.Core.UnaryOp.Neg                              => "−()"
+            case mathlify.Core.UnaryOp.Sqrt                             => "√"
+            case mathlify.Core.UnaryOp.Abs | mathlify.Core.UnaryOp.Norm => "|·|"
+            case other                                                  => other.name
 
       val adjText =
         if backStepIdx > 0 then s"adj=${fmt(currentAdjoints(i))}"
@@ -555,14 +553,7 @@ object ReverseADPage:
               case mathlify.ReverseDiff.Op.MulOp  => "mul"
               case mathlify.ReverseDiff.Op.DivOp  => "div"
               case mathlify.ReverseDiff.Op.PowOp  => "pow"
-              case mathlify.ReverseDiff.Op.NegOp  => "neg"
-              case mathlify.ReverseDiff.Op.SinOp  => "sin"
-              case mathlify.ReverseDiff.Op.CosOp  => "cos"
-              case mathlify.ReverseDiff.Op.TanOp  => "tan"
-              case mathlify.ReverseDiff.Op.ExpOp  => "exp"
-              case mathlify.ReverseDiff.Op.LogOp  => "log"
-              case mathlify.ReverseDiff.Op.SqrtOp => "sqrt"
-              case mathlify.ReverseDiff.Op.AbsOp  => "abs"
+              case mathlify.ReverseDiff.Op.Fn(fn) => fn.name
             val adj = currentAdjoints(i)
             val adjStr = if backStepIdx == 0 && i != rr.tape.length - 1 then "—" else fmt(adj)
             val isOutput = i == rr.tape.length - 1

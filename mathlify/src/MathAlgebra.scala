@@ -47,19 +47,6 @@ trait MathPiecewise[A] extends MathTrig[A]:
   def norm(a: A): A = abs(a)
 end MathPiecewise
 
-object MathPiecewise:
-  /** Apply `abs`, `norm`, `floor` or `ceil` by name, if `alg` supports them. */
-  private[mathlify] def applyNamed[A](name: String, a: A)(using alg: MathTrig[A]): Either[String, A] = alg match
-    case p: MathPiecewise[A] =>
-      name match
-        case "abs"   => Right(p.abs(a))
-        case "norm"  => Right(p.norm(a))
-        case "floor" => Right(p.floor(a))
-        case "ceil"  => Right(p.ceil(a))
-        case other   => Left(s"Unsupported function: $other")
-    case _ => Left(s"$name is not supported for this type")
-end MathPiecewise
-
 object MathTrig:
   given MathPiecewise[Double] with
     val zero = 0.0

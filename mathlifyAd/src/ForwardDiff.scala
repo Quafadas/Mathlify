@@ -1,6 +1,7 @@
 package mathlify
 
 import MathExpr.*
+import Core.AppliedFunction
 import spire.math.Jet
 import spire.math.JetDim
 import spire.implicits.given
@@ -131,20 +132,25 @@ object ForwardDiff:
       StepFunction.constant(name, arg) match
         case Right(v)     => Number(Jet(v, Array.fill(dim)(0.0)))
         case Left(reason) => break(Left(reason))
-    case Number(v)                      => Number(Jet(v, Array.fill(dim)(0.0)))
-    case Symbol(n)                      => Symbol(n)
-    case Constant(n)                    => Constant(n)
-    case Add(l, r)                      => Add(liftToJet(l, dim), liftToJet(r, dim))
-    case Sub(l, r)                      => Sub(liftToJet(l, dim), liftToJet(r, dim))
-    case Mul(l, r)                      => Mul(liftToJet(l, dim), liftToJet(r, dim))
-    case Div(l, r)                      => Div(liftToJet(l, dim), liftToJet(r, dim))
-    case Pow(b, e)                      => Pow(liftToJet(b, dim), liftToJet(e, dim))
-    case Neg(e)                         => Neg(liftToJet(e, dim))
-    case FunctionCall(n, args)          => FunctionCall(n, args.map(liftToJet(_, dim)))
-    case Fraction(n, d)                 => Fraction(liftToJet(n, dim), liftToJet(d, dim))
-    case Root(deg, rad)                 => Root(deg.map(liftToJet(_, dim)), liftToJet(rad, dim))
-    case Group(e)                       => Group(liftToJet(e, dim))
-    case ExprSeq(es)                    => ExprSeq(es.map(liftToJet(_, dim)))
+    case Number(v)             => Number(Jet(v, Array.fill(dim)(0.0)))
+    case Symbol(n)             => Symbol(n)
+    case Constant(n)           => Constant(n)
+    case Add(l, r)             => Add(liftToJet(l, dim), liftToJet(r, dim))
+    case Sub(l, r)             => Sub(liftToJet(l, dim), liftToJet(r, dim))
+    case Mul(l, r)             => Mul(liftToJet(l, dim), liftToJet(r, dim))
+    case Div(l, r)             => Div(liftToJet(l, dim), liftToJet(r, dim))
+    case Pow(b, e)             => Pow(liftToJet(b, dim), liftToJet(e, dim))
+    case Neg(e)                => Neg(liftToJet(e, dim))
+    case FunctionCall(n, args) => FunctionCall(n, args.map(liftToJet(_, dim)))
+    case Fraction(n, d)        => Fraction(liftToJet(n, dim), liftToJet(d, dim))
+    case Root(deg, rad)        => Root(deg.map(liftToJet(_, dim)), liftToJet(rad, dim))
+    case Group(e)              => Group(liftToJet(e, dim))
+    case ExprSeq(es)           =>
+      def liftSeq(items: List[MathExpr[Double]]): List[MathExpr[Jet[Double]]] = items match
+        case AppliedFunction(name, arg, rest) => liftToJet(FunctionCall(name, List(arg)), dim) :: liftSeq(rest)
+        case item :: rest                     => liftToJet(item, dim) :: liftSeq(rest)
+        case Nil                              => Nil
+      ExprSeq(liftSeq(es))
     case BracketGroup(o, c, e)          => BracketGroup(o, c, liftToJet(e, dim))
     case Superscript(b, s)              => Superscript(liftToJet(b, dim), liftToJet(s, dim))
     case Subscript(b, s)                => Subscript(liftToJet(b, dim), liftToJet(s, dim))
