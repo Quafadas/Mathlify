@@ -85,6 +85,7 @@ sealed trait EvalResult[+A]
 | **Evaluate on a backend** | `TensorBackend.eval(expr, env, sizes, order)(using TensorBackend[In, T])` | The same with whole arrays. A backend implements the few operations in `TensorBackend`; `ReferenceBackend` is the simplest one. |
 | **Gradient with indices** | `TensorReverseDiff.gradient(expr, env, sizes, wrt)(using TensorBackend[In, T])` | In `mathlify-ad`. Reverse mode on any backend, for expressions whose result is a number. Gamma and factorials are not supported yet. |
 | **Several lines** | `Line.parse(text): Either[String, List[Line]]` | Named steps, such as `h_k = tanh(sum_j W_kj x_j)`, that later lines can use. Compute them with `TensorBackend.evalLines`, and differentiate the last one with `TensorReverseDiff.gradientLines`. |
+| **Layers** | `layer(text, input)`, `>>` | In `mathlify-layers`, for the JVM and JS. Network layers whose formulas, inputs and parameters are checked by the compiler. See below. |
 | **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. |
 
 For example, one step of training a neural network with one hidden layer, in the browser or on the JVM:
@@ -107,6 +108,39 @@ def step(parameters: Map[String, NDArray[Double]], data: Map[String, NDArray[Dou
     g <- TensorReverseDiff.gradientLines(lines, parameters ++ data, wrt = Some(parameters.keySet))
   yield parameters.map((name, p) => name -> (p - g.partials(name) * 0.05))
 ```
+
+#### Layers
+
+If the formula is written in the code, `layer` lets the compiler check it. Every name that isn't the input, or defined by a line, is a parameter, and `>>` makes the output of one layer the input of the next:
+
+```scala
+import mathlify.*
+import mathlify.Ranked.{mat, vec}
+
+val hidden = layer("h_ik = tanh(sum_j W_kj x_ij + b_k)", input = "x")
+val output = layer("p_i = sum_k v_k x_ik + c", input = "x")
+val loss = layer("L = sum_i (p_i - y_i)^2", input = "p")
+val net = hidden >> hidden >> output
+
+val x = mat(Seq(0.0, 0.0), Seq(0.0, 1.0), Seq(1.0, 0.0), Seq(1.0, 1.0))
+val y = vec(0.0, 1.0, 1.0, 0.0)
+
+val trained = (1 to 1000).foldLeft(net.random(x)((k = 4), (k = 3))) { (params, _) =>
+  for
+    p <- params
+    g <- net.gradient(loss)(x, p, (y = y))
+    next <- g.descend(p, 0.05)
+  yield next
+}
+val answers = trained.flatMap(net(x)(_))
+```
+
+- **Each layer has its own parameters,** as a named tuple: `((W = ..., b = ...), (W = ..., b = ...), (v = ..., c = ...))`. If only one layer has any, it is just that tuple. The gradient, `g.partials`, is arranged in the same way.
+- **The compiler checks** the formula, that every parameter is there, and that numbers of indices match, both for parameters and between layers.
+- **Sizes are checked before anything is computed,** all at once: `Layer 2: W has 2 columns, but layer 1 makes 3 numbers`.
+- **`random` only asks for sizes that nothing else decides,** here the k of each hidden layer.
+- **Any backend works.** `num`, `vec` and `mat` make `Tensor`s; for other arrays, `Ranked[2](array)` checks the number of axes.
+- `net.lines` is the whole network with numbered names, such as `W1` and `W2`.
 
 #### Indices and sums
 

@@ -42,6 +42,13 @@ class VecxtBackendSuite extends ScalaCheckSuite:
   private def close(a: Tensor.Dense[Double], b: Tensor.Dense[Double], tolerance: Double): Boolean =
     a.shape == b.shape && a.values.zip(b.values).forall(close(_, _, tolerance))
 
+  test("arrays from elements in row-major order") {
+    env.values.foreach { t =>
+      val elements = TensorEvaluator.positions(t.shape).map(at => t(at.toVector)).toVector
+      assertEquals(fromNDArray(VecxtBackend.fromElements(t.shape, elements)), Tensor.Dense(t.shape, elements))
+    }
+  }
+
   test("values") {
     List(
       "k^2 + 1",

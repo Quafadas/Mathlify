@@ -28,9 +28,9 @@ jobs:
           - name: Format
             command: mill.scalalib.scalafmt.ScalafmtModule/checkFormatAll __.sources
           - name: JVM
-            command: mathlify.jvm.test + mathlifyAd.jvm.test + mathlifyVecxt.jvm.test
+            command: mathlify.jvm.test + mathlifyAd.jvm.test + mathlifyVecxt.jvm.test + mathlifyLayers.jvm.test
           - name: Scala.js
-            command: mathlify.test + mathlify.js.test + mathlifyAd.test + mathlifyVecxt.test
+            command: mathlify.test + mathlify.js.test + mathlifyAd.test + mathlifyVecxt.test + mathlifyLayers.test
             jsdom: true
           - name: Scala Native
             command: mathlify.native.test

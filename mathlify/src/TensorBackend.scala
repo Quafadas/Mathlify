@@ -15,6 +15,9 @@ import Core.*
 trait TensorBackend[In, T]:
   def shape(in: In): List[Int]
 
+  /** A new array. The elements are in row-major order: the last axis varies fastest. */
+  def fromElements(shape: List[Int], values: IndexedSeq[Double]): In
+
   /** `in` with names for its axes. A name can appear twice, as in `X_ii`, which is the diagonal. */
   def read(in: In, axes: List[Axis]): T
 
@@ -135,6 +138,8 @@ class ReferenceBackend[A](using alg: MathTrig[A], compare: MathCompare[A]) exten
   private def union(as: Named[A]*): List[(Axis, Int)] = as.toList.flatMap(_.extents).distinct
 
   def shape(in: Tensor[A]): List[Int] = in.shape
+
+  def fromElements(shape: List[Int], values: IndexedSeq[Double]): Tensor[A] = Tensor.Dense(shape, values.map(alg.fromDouble).toVector)
 
   def read(in: Tensor[A], axes: List[Axis]): Named[A] =
     tabulate(axes.zip(in.shape).distinct)(at => in(axes.map(at).toVector))
