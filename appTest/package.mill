@@ -9,6 +9,10 @@ object `package` extends ScalaModule with TestModule.Munit with BuildInfo:
   def testFramework = "munit.Framework"
   override def defaultTask(): String = "testForked"
 
+  // By default, Playwright.create() downloads every browser. The tests only use the one installed by:
+  // ./mill PlaywrightSetup install chromium-headless-shell
+  override def forkEnv = super.forkEnv() ++ Map("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" -> "1")
+
   val buildInfoPackageName = "mathlify"
 
   override def buildInfoMembers = Task {

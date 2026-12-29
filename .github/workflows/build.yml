@@ -62,10 +62,6 @@ jobs:
         if: matrix.browser
         run: npm install -g terser
 
-      - name: Install required libraries
-        if: matrix.browser
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgraphene-1.0-dev libavif-dev libnss3 libnspr4  libatk1.0-0  libatk-bridge2.0-0  libcups2  libdrm2  libxkbcommon0  libxcomposite1  libxdamage1  libxfixes3  libxrandr2  libgbm1 libasound2t64 libpango-1.0-0 libcairo2
-
       - name: Cache Playwright dependencies
         if: matrix.browser
         id: cache-pw
