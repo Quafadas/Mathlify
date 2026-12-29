@@ -83,6 +83,12 @@ jobs:
       - name: Run tests (Native cross-platform)
         run: ./mill mathlify.native.test
 
+      - name: Run tests (AD, JS)
+        run: ./mill mathlifyAd.test
+
+      - name: Run tests (AD, JVM)
+        run: ./mill mathlifyAd.jvm.test
+
       - name: Run tests
         run: ./mill appTest
       - run: ./mill example.assembleSite

@@ -170,4 +170,10 @@ class ReverseDiffSuite extends FunSuite:
     end for
   }
 
+  // ── Unsupported brackets ──────────────────────────────────────────────────
+
+  test("reverse: |x| is an error rather than the gradient of x") {
+    assert(gradExpr("|x|", Map("x" -> -3.0)).isLeft)
+  }
+
 end ReverseDiffSuite

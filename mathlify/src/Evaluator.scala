@@ -332,9 +332,10 @@ object Evaluator:
           case None    => EvalError(s"Unbound variable: $key")
         end match
       else EvalError(s"Cannot evaluate subscript with non-Double index: ${n.getClass.getSimpleName}")
-    case Group(e)              => evalImpl(e, env)
-    case BracketGroup(_, _, c) => evalImpl(c, env)
-    case Fraction(n, d)        =>
+    case Group(e)                                           => evalImpl(e, env)
+    case BracketGroup(o, c, _) if isMeaningfulBracket(o, c) => EvalError(s"Unsupported brackets: $o $c")
+    case BracketGroup(_, _, c)                              => evalImpl(c, env)
+    case Fraction(n, d)                                     =>
       (evalImpl(n, env), evalImpl(d, env)) match
         case (Numeric(a), Numeric(b)) =>
           if b == alg.zero then EvalError("Division by zero")

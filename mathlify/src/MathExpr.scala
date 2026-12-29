@@ -50,6 +50,13 @@ object MathExpr:
   case class BracketGroup[A](open: String, close: String, content: MathExpr[A]) extends MathExpr[A]
   case class Enclose[A](notation: String, content: MathExpr[A]) extends MathExpr[A]
   case class Color[A](color: String, content: MathExpr[A]) extends MathExpr[A]
+
+  // Absolute value, norm, floor and ceiling: these change the value, unlike ( ), [ ] and { }.
+  private val meaningfulDelimiters = Set("|", "∣", "∥", "⌊", "⌋", "⌈", "⌉")
+
+  /** True if the delimiters denote an operation, such as `|x|`, rather than plain grouping. */
+  private[mathlify] def isMeaningfulBracket(open: String, close: String): Boolean =
+    meaningfulDelimiters(open) || meaningfulDelimiters(close)
 end MathExpr
 
 /** Convenience alias for the common Double-specialised AST. */
