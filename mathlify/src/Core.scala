@@ -59,6 +59,8 @@ object Core:
     case Ceil extends UnaryOp("ceil")
     case Sign extends UnaryOp("sgn")
 
+    case Gamma extends UnaryOp("Gamma") // needs a MathGamma
+
     /** Compute this function in any algebra, or explain why the algebra can't. */
     def applyTo[A](a: A)(using alg: MathTrig[A]): Either[String, A] =
       def unsupported = Left(s"$name is not supported for this type")
@@ -87,6 +89,10 @@ object Core:
         case Floor  => piecewise(_.floor(a))
         case Ceil   => piecewise(_.ceil(a))
         case Sign   => piecewise(_.sign(a))
+        case Gamma  =>
+          alg match
+            case g: MathGamma[A] => Right(g.gamma(a))
+            case _               => unsupported
       end match
     end applyTo
   end UnaryOp
@@ -94,7 +100,7 @@ object Core:
   object UnaryOp:
     /** Functions by the names used to call them. Negation is written as an operator, so it isn't one. `log` is the natural logarithm. */
     val functions: Map[String, UnaryOp] =
-      values.filterNot(_ == Neg).map(op => op.name -> op).toMap ++ Map("ln" -> Log, "asin" -> Arcsin, "acos" -> Arccos, "atan" -> Arctan)
+      values.filterNot(_ == Neg).map(op => op.name -> op).toMap ++ Map("ln" -> Log, "asin" -> Arcsin, "acos" -> Arccos, "atan" -> Arctan, "Γ" -> Gamma)
 
     /** Functions computed as one over another, e.g. `sec` as 1/cos. */
     val reciprocals: Map[String, String] =
@@ -158,6 +164,13 @@ object Core:
       case FunctionCall(name @ ("min" | "max"), args) if args.size > 2 => Some((BinaryOp.functions(name), FunctionCall(name, args.init), args.last))
       case _                                                           => None
   end BinaryCall
+
+  /** Matches `n!`, which both parsers write as a sequence of the operand and the operator. It is computed as `Gamma(n + 1)`. */
+  private[mathlify] object Factorial:
+    def unapply[A](expr: MathExpr[A]): Option[MathExpr[A]] = expr match
+      case ExprSeq(List(arg, Operator("!"))) => Some(arg)
+      case _                                 => None
+  end Factorial
 
   /** Why a call that is neither a known function of one argument nor a [[BinaryCall]] is wrong. */
   private[mathlify] def badCall(name: String, argCount: Int): String =
@@ -231,6 +244,7 @@ object Core:
         e <- elaborate(sup)
       yield Binary(PowOp, b, e)
 
+    case Factorial(arg)               => elaborate(arg).map(a => Unary(UnaryOp.Gamma, Binary(AddOp, a, Lit(1.0))))
     case ExprSeq(items)               => elaborateSeq(items)
     case Group(e)                     => elaborate(e)
     case BracketGroup(open, close, e) =>

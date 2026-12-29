@@ -1,7 +1,7 @@
 package mathlify
 
 import MathExpr.*
-import Core.{AppliedFunction, BinaryCall, BinaryOp, UnaryOp}
+import Core.{AppliedFunction, BinaryCall, BinaryOp, Factorial, UnaryOp}
 import scala.math
 import scala.annotation.targetName
 
@@ -129,6 +129,10 @@ object Evaluator:
       (foldConstants(n), foldConstants(d)) match
         case (Number(a), Number(b)) if b != 0.0 => Number(a / b)
         case (fn, fd)                           => Fraction(fn, fd)
+    case Factorial(arg) =>
+      foldConstants(arg) match
+        case Number(n) => Number(SpecialFunctions.gamma(n + 1))
+        case folded    => ExprSeq(List(folded, Operator("!")))
     case ExprSeq(exprs) =>
       val folded = exprs.map(foldConstants)
       simplifyExprSeq(folded) match
@@ -341,6 +345,7 @@ object Evaluator:
         case (e: EvalError, _) => e
         case (_, e: EvalError) => e
         case _                 => EvalError("Unexpected partial result in Fraction")
+    case Factorial(arg)   => evalImpl(FunctionCall("Gamma", List(Add(arg, Number(alg.one)))), env)
     case ExprSeq(exprs)   => evalInfixSeqImpl(exprs, env)
     case _: MathVector[?] => EvalError("Cannot evaluate MathVector node to a scalar")
     case _: Matrix[?]     => EvalError("Cannot evaluate Matrix node to a scalar")

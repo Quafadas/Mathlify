@@ -144,4 +144,71 @@ class EvaluatorSuite extends FunSuite:
     assertEquals(MathParser.parse("2 model").map(Evaluator.freeVars(_)), Right(Set("model")))
   }
 
+  test("factorials, in both parsers") {
+    val env = Map("n" -> 5.0, "k" -> 2.0, "x_1" -> 3.0)
+    List[(String, Double)](
+      "n!" -> 120,
+      "0!" -> 1,
+      "2n!" -> 240,
+      "-n!" -> -120,
+      "(n+1)!" -> 720,
+      "n!/2" -> 60,
+      "1/k!" -> 0.5,
+      "n!/(k!(n-k)!)" -> 10,
+      "x_1! + 1" -> 7,
+      "0.5!" -> math.sqrt(math.Pi) / 2,
+      "Gamma(n)" -> 24
+    ).foreach { (s, expected) =>
+      List(AsciiMath.translate(s), MathParser.parse(s)).foreach { parsed =>
+        parsed.map(Evaluator.eval(_, env)) match
+          case Right(Numeric(v)) => assertEqualsDouble(v, expected, 1e-12 * expected.abs, s)
+          case other             => fail(s"$s: $other")
+        end match
+        assertEquals(parsed.map(Evaluator.freeVars(_)).map(_ -- env.keySet), Right(Set.empty[String]), s)
+      }
+    }
+  }
+
+  test("a double factorial is an error, not a repeated factorial") {
+    assert(MathParser.parse("n!!").isLeft)
+    AsciiMath.translate("n!!").map(Evaluator.eval(_, Map("n" -> 3.0))) match
+      case Right(_: EvalError) =>
+      case other               => fail(s"$other")
+    end match
+  }
+
+  test("!= is not a factorial") {
+    assertEquals(AsciiMath.translate("n != 2"), Right(MathExpr.ExprSeq[Double](List(MathExpr.Symbol("n"), MathExpr.Operator("≠"), MathExpr.Number(2.0)))))
+  }
+
+  test("a fraction of factorials displays as one") {
+    import MathExpr.*
+    def factorial(e: MathExpr[Double]) = ExprSeq(List(e, Operator("!")))
+    assertEquals(AsciiMath.translate("n!/k!"), Right(Fraction[Double](factorial(Symbol("n")), factorial(Symbol("k")))))
+  }
+
+  test("gamma and digamma") {
+    import SpecialFunctions.*
+    // reference values from Python's math.gamma and from known closed forms
+    List(
+      0.1 -> 9.513507698668732,
+      0.5 -> 1.7724538509055159,
+      1.5 -> 0.886226925452758,
+      4.3 -> 8.855343360454034,
+      33.7 -> 3.032162654739872e+36,
+      150.5 -> 4.661072627097377e+261,
+      170.9 -> 4.341324334535225e+306,
+      -0.5 -> -3.544907701811032,
+      -3.7 -> 0.25164399590242265,
+      -10.2 -> -9.184935416782052e-07
+    ).foreach((x, v) => assertEqualsDouble(gamma(x) / v, 1, 1e-12, s"gamma($x)"))
+    assertEquals(gamma(171), (2 to 170).foldLeft(1.0)(_ * _))
+    assertEquals(gamma(200.5), Double.PositiveInfinity)
+    assert(gamma(0).isNaN && gamma(-3).isNaN && gamma(Double.NaN).isNaN)
+    assertEqualsDouble(digamma(1), -0.5772156649015329, 1e-13)
+    assertEqualsDouble(digamma(0.5), -1.9635100260214235, 1e-13)
+    assertEqualsDouble(digamma(-0.5), 0.03648997397857652, 1e-13)
+    assertEqualsDouble(digamma(100), 4.600161852738087, 1e-13)
+  }
+
 end EvaluatorSuite

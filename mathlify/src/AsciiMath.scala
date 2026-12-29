@@ -71,7 +71,21 @@ object AsciiMath:
 
   // ── Grammar: I -> S (_ S (^ S)? | ^ S (_ S)?)?  ─────────────────────────
 
+  /** An I expression, with a factorial sign if one follows. */
   private def parseIexpr(str: String, depth: Int): (Option[MathExpr[Double]], String) =
+    val (nodeOpt, rest) = parseScripted(str, depth)
+    val s = skipWS(rest)
+    nodeOpt match
+      case Some(node) if !node.isInstanceOf[Operator] && isFactorialSign(s) => (Some(ExprSeq(List(node, Operator("!")))), s.substring(1))
+      case _                                                                => (nodeOpt, rest)
+    end match
+  end parseIexpr
+
+  /** Not `!=`, `!in` and so on, nor the double factorial `!!`, which is a different function. */
+  private def isFactorialSign(s: String): Boolean =
+    s.startsWith("!") && !s.startsWith("!!") && getSymbol(s).isEmpty
+
+  private def parseScripted(str: String, depth: Int): (Option[MathExpr[Double]], String) =
     val sym1Opt = getSymbol(skipWS(str))
     val (nodeOpt, rest0) = parseSexpr(str, depth)
     nodeOpt match
@@ -126,7 +140,7 @@ object AsciiMath:
             (Some(node), rest0)
         end match
     end match
-  end parseIexpr
+  end parseScripted
 
   // ── Grammar: S -> atom | unary(S) | binary(S)(S) | (E) | text  ──────────
 

@@ -107,6 +107,13 @@ class CoreSuite extends FunSuite:
     assertEquals(parsed("arctan(x)").flatMap(lower(_, env)), Left("arctan is not supported for this type"))
   }
 
+  test("a factorial is a gamma function, and needs MathGamma") {
+    import CoreSuite.{Vec, given}
+    assertEquals(parsed("x!"), Right(Unary(UnaryOp.Gamma, Binary(Add, x, Lit(1)))))
+    assertClose(parsed("5!/(2!(5-2)!)").flatMap(lower(_, Map.empty[String, Double])), 10)
+    assertEquals(parsed("x!").flatMap(lower(_, Map("x" -> Vec(1)))), Left("Gamma is not supported for this type"))
+  }
+
   test("mismatched delimiters are rejected") {
     assertEquals(elaborate(MathExpr.BracketGroup("⌊", "⌉", MathExpr.Symbol("x"))), Left("Unsupported brackets: ⌊ ⌉"))
   }
