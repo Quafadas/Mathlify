@@ -60,6 +60,16 @@ sealed trait EvalResult[+A]
   case class EvalError(message: String)
 ```
 
+### 2.3.1 Core AST
+
+`MathExpr` mixes arithmetic with presentation. `Core` is the small computational subset, intended as the starting point for other backends.
+
+| Capability | Entry Point | Details |
+|---|---|---|
+| **Elaborate** | `Core.elaborate(expr): Either[String, Core]` | Drops grouping and styling, resolves AsciiMath infix sequences, and rejects anything without a computational meaning. |
+| **Lower** | `Core.lower[A](expr, env)(using MathTrig[A], MathIndex[A])` | Interprets a `Core` in any algebra. `MathIndex` is only needed for symbolic subscripts such as `slope_sex`. |
+| **Free variables** | `Core.freeVars(expr): List[String]` | In order of first appearance. |
+
 ### 2.4 Type Class Algebra
 
 The evaluator is generic over a **type class hierarchy**:
