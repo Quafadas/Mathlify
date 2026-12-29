@@ -1,0 +1,39 @@
+package build.mathlifyLayers
+
+import mill.*, scalalib.*, scalajslib.*
+import mill.scalajslib.api.*
+
+// ── mathlify-layers: network layers whose inputs and parameters the compiler checks (JVM + JS) ──
+
+object `package` extends ScalaJSModule, build.MathlifyPublishModule:
+  def scalaVersion = build.V.scalaVersion
+  def scalaJSVersion = build.V.scalaJSVersion
+  def moduleDeps = Seq(build.mathlifyAd)
+  override def artifactName = Task("mathlify-layers")
+  override def sources = Task.Sources(moduleDir / "src")
+
+  object test extends TestScalaJSModule, TestModule.Munit:
+    def scalaVersion = build.V.scalaVersion
+    def scalaJSVersion = build.V.scalaJSVersion
+    def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
+    def moduleDeps = Seq(build.mathlifyLayers, build.mathlifyVecxt)
+    override def jsEnvConfig = JsEnvConfig.JsDom()
+    override def sources = Task.Sources(moduleDir / os.up / "test" / "src")
+  end test
+
+  // ── JVM sub-module ────────────────────────────────────────────────────────
+  object jvm extends ScalaModule, build.MathlifyPublishModule:
+    def scalaVersion = build.V.scalaVersion
+    def moduleDeps = Seq(build.mathlifyAd.jvm)
+    override def artifactName = Task("mathlify-layers")
+    override def sources = Task.Sources(moduleDir / os.up / "src")
+
+    object test extends ScalaTests, TestModule.Munit:
+      def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
+      override def moduleDeps = super.moduleDeps ++ Seq(build.mathlifyVecxt.jvm)
+      override def sources = Task.Sources(moduleDir / os.up / os.up / "test" / "src")
+      override def forkArgs = super.forkArgs() ++ Seq("--add-modules", "jdk.incubator.vector")
+    end test
+  end jvm
+
+end `package`

@@ -22,6 +22,11 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
 
   def shape(in: NDArray[Double]): List[Int] = in.shape.toList
 
+  def fromElements(shape: List[Int], values: IndexedSeq[Double]): NDArray[Double] =
+    val rowMajor = Tensor.Dense(shape, values.toVector)
+    stored(shape, positions(shape).map(at => rowMajor(at.toVector)).toArray)
+  end fromElements
+
   def read(in: NDArray[Double], axes: List[Axis]): Named =
     val names = axes.distinct
     if names.size == axes.size then Named(axes, in)
@@ -35,12 +40,13 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
 
   /** The elements at these steps from the first one, without any overlap with `in`. */
   private def copy(in: NDArray[Double], shape: List[Int], strides: List[Int]): NDArray[Double] =
-    fromElements(shape, positions(shape).map(at => in.data(in.offset + at.zip(strides).map(_ * _).sum)).toArray)
+    stored(shape, positions(shape).map(at => in.data(in.offset + at.zip(strides).map(_ * _).sum)).toArray)
 
   /** Every position in an array of this shape, in the order in which vecxt stores them: the first axis varies fastest. */
   private def positions(shape: List[Int]): Iterator[List[Int]] = TensorEvaluator.positions(shape.reverse).map(_.reverse)
 
-  private def fromElements(shape: List[Int], elements: Array[Double]): NDArray[Double] =
+  /** An array of elements that are already in the order in which vecxt stores them. */
+  private def stored(shape: List[Int], elements: Array[Double]): NDArray[Double] =
     if shape.isEmpty then NDArray.scalar(elements(0)) else NDArray(elements, shape.toArray)
 
   def write(a: Named, axes: List[Axis]): NDArray[Double] =
@@ -95,7 +101,7 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
   end binary
 
   private def elementwise(shape: Array[Int], values: Array[Either[String, Double]]): Either[String, NDArray[Double]] =
-    values.collectFirst { case Left(m) => m }.toLeft(fromElements(shape.toList, values.collect { case Right(v) => v }))
+    values.collectFirst { case Left(m) => m }.toLeft(stored(shape.toList, values.collect { case Right(v) => v }))
 
   def sum(a: Named, axis: Axis): Named = Named(a.axes.filterNot(_ == axis), a.array.sum(a.axes.indexOf(axis)))
 
@@ -115,7 +121,7 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
         if onDiagonal then a.array.data(a.array.offset + a.axes.zip(a.array.strides).map((axis, step) => position(axis) * step).sum) else 0.0
         end if
       }
-      Named(to, fromElements(shape, elements.toArray))
+      Named(to, stored(shape, elements.toArray))
     end if
   end scatter
 
