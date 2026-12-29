@@ -46,7 +46,7 @@ object TensorEvaluator:
       alg: MathTrig[A]
   ): Either[String, Tensor.Dense[A]] =
     for
-      extents <- extents(expr, env, sizes)
+      extents <- extents(expr, env.view.mapValues(_.shape).toMap, sizes)
       axes <- resultAxes(expr, order)
       shape = axes.map(extents)
       element = compile(expr, env, extents)
@@ -58,8 +58,12 @@ object TensorEvaluator:
       }
     yield Tensor.Dense(shape, values)
 
-  /** The size of every index, checked against each tensor that uses it. */
-  def extents[A](expr: Core, env: Map[String, Tensor[A]], sizes: Map[String, Int] = Map.empty): Either[String, Map[Axis, Int]] =
+  /** The size of every index, checked against each tensor that uses it.
+    *
+    * @param shapes
+    *   the shape of each variable
+    */
+  def extents(expr: Core, shapes: Map[String, List[Int]], sizes: Map[String, Int] = Map.empty): Either[String, Map[Axis, Int]] =
     type Known = Map[Axis, (Int, String)] // the size, and what it comes from
 
     def merge(known: Known, axis: Axis, size: Int, from: String): Result[Known] = known.get(axis) match
@@ -72,19 +76,19 @@ object TensorEvaluator:
 
     def go(e: Core, known: Known): Result[Known] = e match
       case Lit(_)              => Right(known)
-      case Var(name)           => tensor(name, Nil).map(_ => known)
+      case Var(name)           => shape(name, Nil).map(_ => known)
       case Indexed(base, axes) =>
-        tensor(base, axes).flatMap(t => axes.zip(t.shape).foldLeft[Result[Known]](Right(known)) { case (acc, (axis, size)) => acc.flatMap(merge(_, axis, size, base)) })
+        shape(base, axes).flatMap(shape => axes.zip(shape).foldLeft[Result[Known]](Right(known)) { case (acc, (axis, size)) => acc.flatMap(merge(_, axis, size, base)) })
       case SumOver(axis, body) =>
         go(body, known).flatMap(withGiven(_, axis)).flatMap(k => if k.contains(axis) then Right(k) else Left(s"The size of index ${axis.name} is not known, as no tensor has it"))
       case Index(base, by) => Left(s"Looking up $base by $by is only supported by Core.lower")
       case Unary(_, arg)   => go(arg, known)
       case Binary(_, l, r) => go(l, known).flatMap(go(r, _))
 
-    def tensor(name: String, axes: List[Axis]): Result[Tensor[A]] =
-      env.get(name).toRight(s"Unbound variable: $name").flatMap { t =>
-        if t.shape.size == axes.size then Right(t)
-        else Left(s"$name has ${plural(t.shape.size, "axis", "axes")} but is written with ${plural(axes.size, "index", "indices")}")
+    def shape(name: String, axes: List[Axis]): Result[List[Int]] =
+      shapes.get(name).toRight(s"Unbound variable: $name").flatMap { shape =>
+        if shape.size == axes.size then Right(shape)
+        else Left(s"$name has ${plural(shape.size, "axis", "axes")} but is written with ${plural(axes.size, "index", "indices")}")
       }
 
     for
@@ -95,7 +99,8 @@ object TensorEvaluator:
     end for
   end extents
 
-  private def resultAxes(expr: Core, order: Option[List[String]]): Result[List[Axis]] =
+  /** The axes of the result, in the order asked for. */
+  private[mathlify] def resultAxes(expr: Core, order: Option[List[String]]): Result[List[Axis]] =
     val free = freeAxes(expr)
     order match
       case None                                                   => Right(free)
@@ -106,7 +111,7 @@ object TensorEvaluator:
   end resultAxes
 
   /** Every position in a tensor of this shape, with the last axis varying fastest. */
-  private def positions(shape: List[Int]): Iterator[List[Int]] = shape match
+  private[mathlify] def positions(shape: List[Int]): Iterator[List[Int]] = shape match
     case Nil          => Iterator(Nil)
     case size :: rest => Iterator.range(0, size).flatMap(i => positions(rest).map(i :: _))
 
