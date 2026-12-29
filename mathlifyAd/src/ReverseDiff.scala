@@ -114,9 +114,10 @@ object ReverseDiff:
           val rv = builder.result(ri).value
           val dv = builder.result(di).value
           builder.add(Op.PowOp, math.pow(rv, 1.0 / dv), List(ri, di), "root")
-      case Group(inner)              => go(inner)
-      case BracketGroup(_, _, inner) => go(inner)
-      case Superscript(b, exp)       =>
+      case Group(inner)                                       => go(inner)
+      case BracketGroup(o, c, _) if isMeaningfulBracket(o, c) => Left(s"Unsupported brackets: $o $c")
+      case BracketGroup(_, _, inner)                          => go(inner)
+      case Superscript(b, exp)                                =>
         for
           bi <- go(b)
           ei <- go(exp)
