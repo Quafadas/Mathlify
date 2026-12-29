@@ -86,7 +86,7 @@ sealed trait EvalResult[+A]
 | **Gradient with indices** | `TensorReverseDiff.gradient(expr, env, sizes, wrt)(using TensorBackend[In, T])` | In `mathlify-ad`. Reverse mode on any backend, for expressions whose result is a number. Gamma and factorials are not supported yet. |
 | **Several lines** | `Line.parse(text): Either[String, List[Line]]` | Named steps, such as `h_k = tanh(sum_j W_kj x_j)`, that later lines can use. Compute them with `TensorBackend.evalLines`, and differentiate the last one with `TensorReverseDiff.gradientLines`. |
 | **Layers** | `layer(text, input)`, `>>` | In `mathlify-layers`, for the JVM and JS. Network layers whose formulas, inputs and parameters are checked by the compiler. See below. |
-| **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. |
+| **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. In JS, vecxt 0.0.46 imports its matrix product from `@stdlib/blas/base/dgemm/lib`. `example/package.mill` maps that to the smaller `@stdlib/blas-base-dgemm`. |
 
 For example, one step of training a neural network with one hidden layer, in the browser or on the JVM:
 
