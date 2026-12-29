@@ -267,4 +267,46 @@ class ForwardDiffSuite extends FunSuite:
     assertGrad(gradExpr("Gamma(x^2)", Map("x" -> 1.0)), 1.0, Map("x" -> -2 * euler))
   }
 
+  // ── bugs found by AdPropertySuite ─────────────────────────────────────────
+
+  test("forward: division by zero is an error, whether or not the divisor is constant") {
+    val env = Map("x" -> 0.0, "y" -> 2.0)
+    List("y/x", "y/0", "y mod x", "1/(x y)", "csc(x)", "root(x)(y)").foreach { s =>
+      assertEquals(gradExpr(s, env).left.toOption, Some("Division by zero"), s)
+    }
+  }
+
+  test("forward: a power of zero or of a negative number") {
+    // only the slope in the exponent is undefined for a negative base
+    gradExpr("x^y + z", Map("x" -> -2.0, "y" -> 2.0, "z" -> 1.0)) match
+      case Right(r) =>
+        assertEquals((r.value, r.partials("x"), r.partials("z")), (5.0, -4.0, 1.0))
+        assert(r.partials("y").isNaN)
+      case Left(m) => fail(m)
+    end match
+    assertGrad(gradExpr("x^y", Map("x" -> 0.0, "y" -> 2.0)), 0.0, Map("x" -> 0.0, "y" -> 0.0))
+    assertGrad(gradExpr("x^0", Map("x" -> 0.0)), 1.0, Map("x" -> 0.0))
+  }
+
+  test("forward: an infinite slope does not affect other variables") {
+    assertGrad(gradExpr("sqrt(x) + 3y", Map("x" -> 0.0, "y" -> 1.0)), 3.0, Map("x" -> Double.PositiveInfinity, "y" -> 3.0))
+  }
+
+  test("forward: min and max of NaN are NaN") {
+    gradExpr("max(sqrt(x), y)", Map("x" -> -1.0, "y" -> 1.0)) match
+      case Right(r) => assert(r.value.isNaN && r.partials("y").isNaN)
+      case Left(m)  => fail(m)
+  }
+
+  test("forward: dividing by a huge number") {
+    assertGrad(gradExpr("ln(sech(x))", Map("x" -> 500.0)), math.log(2) - 500, Map("x" -> -1.0))
+  }
+
+  test("forward: signs in a sequence of constants") {
+    assertGrad(gradExpr("-(2) + 3 + x", Map("x" -> 1.0)), 2.0, Map("x" -> 1.0))
+    assertGrad(gradExpr("x - -3", Map("x" -> 1.0)), 4.0, Map("x" -> 1.0))
+    assertGrad(gradExpr("-7 mod 3 + x", Map("x" -> 1.0)), 3.0, Map("x" -> 1.0))
+    assertGrad(gradExpr("2 * -3 + 4 + x", Map("x" -> 1.0)), -1.0, Map("x" -> 1.0))
+  }
+
 end ForwardDiffSuite

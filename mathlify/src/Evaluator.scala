@@ -121,8 +121,8 @@ object Evaluator:
         case fr        => Root(None, fr)
     case Root(Some(deg), rad) =>
       (foldConstants(deg), foldConstants(rad)) match
-        case (Number(d), Number(a)) => Number(math.pow(a, 1.0 / d))
-        case (fd, fr)               => Root(Some(fd), fr)
+        case (Number(d), Number(a)) if d != 0 => Number(math.pow(a, 1.0 / d))
+        case (fd, fr)                         => Root(Some(fd), fr)
     case Group(e) =>
       Group(foldConstants(e))
     case Fraction(n, d) =>
@@ -276,7 +276,7 @@ object Evaluator:
     case Div(l, r) =>
       (evalImpl(l, env), evalImpl(r, env)) match
         case (Numeric(a), Numeric(b)) =>
-          if b == alg.zero then EvalError("Division by zero")
+          if alg.isZero(b) then EvalError("Division by zero")
           else Numeric(alg.div(a, b))
         case (e: EvalError, _) => e
         case (_, e: EvalError) => e
@@ -316,10 +316,11 @@ object Evaluator:
         case _            => EvalError("Unexpected partial result in Root")
     case Root(Some(deg), rad) =>
       (evalImpl(deg, env), evalImpl(rad, env)) match
-        case (Numeric(d), Numeric(a)) => Numeric(alg.pow(a, alg.div(alg.one, d)))
-        case (e: EvalError, _)        => e
-        case (_, e: EvalError)        => e
-        case _                        => EvalError("Unexpected partial result in Root")
+        case (Numeric(d), Numeric(_)) if alg.isZero(d) => EvalError("Division by zero")
+        case (Numeric(d), Numeric(a))                  => Numeric(alg.pow(a, alg.div(alg.one, d)))
+        case (e: EvalError, _)                         => e
+        case (_, e: EvalError)                         => e
+        case _                                         => EvalError("Unexpected partial result in Root")
     case Subscript(Symbol(base), Number(n)) =>
       // Subscript variables (e.g. x_1) are looked up by a Double integer key.
       // This evaluator is generic in A; we use a runtime type-check so that
@@ -340,7 +341,7 @@ object Evaluator:
     case Fraction(n, d)        =>
       (evalImpl(n, env), evalImpl(d, env)) match
         case (Numeric(a), Numeric(b)) =>
-          if b == alg.zero then EvalError("Division by zero")
+          if alg.isZero(b) then EvalError("Division by zero")
           else Numeric(alg.div(a, b))
         case (e: EvalError, _) => e
         case (_, e: EvalError) => e
@@ -354,7 +355,7 @@ object Evaluator:
   // ── Generic ExprSeq infix evaluator ──────────────────────────────────────
 
   private def combine[A](op: BinaryOp, l: EvalResult[A], r: EvalResult[A])(using alg: MathTrig[A]): EvalResult[A] = (l, r) match
-    case (Numeric(_), Numeric(b)) if op == BinaryOp.Mod && b == alg.zero => EvalError("Division by zero")
+    case (Numeric(_), Numeric(b)) if op == BinaryOp.Mod && alg.isZero(b) => EvalError("Division by zero")
     case (Numeric(a), Numeric(b))                                        =>
       op.applyTo(a, b) match
         case Right(v) => Numeric(v)
@@ -415,7 +416,7 @@ object Evaluator:
           val (rv, remaining) = parsePrimary(rest)
           val combined = (left, rv) match
             case (Numeric(a), Numeric(b)) =>
-              if b == alg.zero then EvalError("Division by zero")
+              if alg.isZero(b) then EvalError("Division by zero")
               else Numeric(alg.div(a, b))
             case (e: EvalError, _) => e
             case (_, e: EvalError) => e
@@ -467,8 +468,9 @@ object Evaluator:
 
     for e <- exprs do
       e match
-        case Operator(s @ ("+" | "-")) => flush(); currentOp = Some(s)
-        case other                     => currentTermsRev = other :: currentTermsRev
+        // Without an operand before it, a sign belongs to the term that follows, as in `2 - -3` or `-7 mod 3`
+        case Operator(s @ ("+" | "-")) if currentTermsRev.headOption.exists(!_.isInstanceOf[Operator]) => flush(); currentOp = Some(s)
+        case other                                                                                     => currentTermsRev = other :: currentTermsRev
     end for
     flush()
     val segments = segmentsRev.reverse

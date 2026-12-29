@@ -31,47 +31,42 @@ object ForwardDiff:
       def minus(a: Jet[Double], b: Jet[Double]): Jet[Double] = a - b
       def times(a: Jet[Double], b: Jet[Double]): Jet[Double] = a * b
       def negate(a: Jet[Double]): Jet[Double] = -a
-      def div(a: Jet[Double], b: Jet[Double]): Jet[Double] = a / b
+      // Spire computes the real part as (a * b) / (b * b), which rounds differently from evaluating without derivatives
+      def div(a: Jet[Double], b: Jet[Double]): Jet[Double] = Jet(a.real / b.real, (a / b).infinitesimal)
+      override def isZero(a: Jet[Double]): Boolean = a.real == 0.0
+
+      /** `slope * d`, except that a zero wins over an infinity or NaN: what does not vary has no effect, however steep the function. */
+      private def scale(slope: Double, d: Double): Double = if slope == 0.0 || d == 0.0 then 0.0 else slope * d
+
+      /** A function of `a` as computed by Spire, with the zeros of `scale`. */
+      private def unary(a: Jet[Double], result: Jet[Double]): Jet[Double] =
+        Jet(result.real, a.infinitesimal.zip(result.infinitesimal).map((d, r) => if d == 0.0 then 0.0 else r))
 
       // Multi-dimensional power rule: computes ∂(a^b)/∂xᵢ for each dimension i
       def pow(a: Jet[Double], b: Jet[Double]): Jet[Double] =
-        val dim = a.infinitesimal.length
         val v = scala.math.pow(a.real, b.real)
-        val isConstExp = b.infinitesimal.forall(_ == 0.0)
-        if isConstExp then
-          val factor = b.real * scala.math.pow(a.real, b.real - 1.0)
-          Jet(v, Array.tabulate(dim)(i => factor * a.infinitesimal(i)))
-        else
-          Jet(
-            v,
-            Array.tabulate(dim) { i =>
-              v * (b.infinitesimal(i) * scala.math.log(a.real) + b.real * a.infinitesimal(i) / a.real)
-            }
-          )
-        end if
+        val baseSlope = if b.real == 0.0 then 0.0 else b.real * scala.math.pow(a.real, b.real - 1.0)
+        val exponentSlope = if a.real == 0.0 && b.real >= 0.0 then 0.0 else v * scala.math.log(a.real)
+        Jet(v, a.infinitesimal.zip(b.infinitesimal).map((da, db) => scale(baseSlope, da) + scale(exponentSlope, db)))
       end pow
 
-      def sin(a: Jet[Double]): Jet[Double] = spire.math.sin(a)
-      def cos(a: Jet[Double]): Jet[Double] = spire.math.cos(a)
-      def tan(a: Jet[Double]): Jet[Double] = spire.math.tan(a)
-      def exp(a: Jet[Double]): Jet[Double] = spire.math.exp(a)
-      def log(a: Jet[Double]): Jet[Double] = spire.math.log(a)
-      def sqrt(a: Jet[Double]): Jet[Double] = spire.math.sqrt(a)
+      def sin(a: Jet[Double]): Jet[Double] = unary(a, spire.math.sin(a))
+      def cos(a: Jet[Double]): Jet[Double] = unary(a, spire.math.cos(a))
+      def tan(a: Jet[Double]): Jet[Double] = unary(a, spire.math.tan(a))
+      def exp(a: Jet[Double]): Jet[Double] = unary(a, spire.math.exp(a))
+      def log(a: Jet[Double]): Jet[Double] = unary(a, spire.math.log(a))
+      def sqrt(a: Jet[Double]): Jet[Double] = unary(a, spire.math.sqrt(a))
 
       /** The chain rule: a function with the given value and slope at `a.real`. */
       private def chain(a: Jet[Double], value: Double, slope: Double): Jet[Double] =
-        Jet(value, a.infinitesimal.map(_ * slope))
+        Jet(value, a.infinitesimal.map(scale(slope, _)))
 
-      override def sinh(a: Jet[Double]): Jet[Double] = chain(a, scala.math.sinh(a.real), scala.math.cosh(a.real))
-      override def cosh(a: Jet[Double]): Jet[Double] = chain(a, scala.math.cosh(a.real), scala.math.sinh(a.real))
-      override def tanh(a: Jet[Double]): Jet[Double] =
-        val v = scala.math.tanh(a.real)
-        chain(a, v, 1.0 - v * v)
-      end tanh
-      def asin(a: Jet[Double]): Jet[Double] = chain(a, scala.math.asin(a.real), 1.0 / scala.math.sqrt(1.0 - a.real * a.real))
-      def acos(a: Jet[Double]): Jet[Double] = chain(a, scala.math.acos(a.real), -1.0 / scala.math.sqrt(1.0 - a.real * a.real))
-      def atan(a: Jet[Double]): Jet[Double] = chain(a, scala.math.atan(a.real), 1.0 / (1.0 + a.real * a.real))
-
+      override def sinh(a: Jet[Double]): Jet[Double] = unary(a, a.sinh)
+      override def cosh(a: Jet[Double]): Jet[Double] = unary(a, a.cosh)
+      override def tanh(a: Jet[Double]): Jet[Double] = unary(a, a.tanh)
+      def asin(a: Jet[Double]): Jet[Double] = unary(a, a.asin)
+      def acos(a: Jet[Double]): Jet[Double] = unary(a, a.acos)
+      def atan(a: Jet[Double]): Jet[Double] = unary(a, a.atan)
       def gamma(a: Jet[Double]): Jet[Double] =
         val v = SpecialFunctions.gamma(a.real)
         chain(a, v, v * SpecialFunctions.digamma(a.real))
@@ -82,7 +77,8 @@ object ForwardDiff:
 
       // The slope of the selected argument. Where they are equal, the average, which is consistent with a slope of 0 for |a| at 0
       private def select(a: Jet[Double], b: Jet[Double], first: Boolean): Jet[Double] =
-        if a.real == b.real then Jet(a.real, a.infinitesimal.zip(b.infinitesimal).map((x, y) => (x + y) / 2))
+        if a.real.isNaN || b.real.isNaN then Jet(Double.NaN, a.infinitesimal.map(_ => Double.NaN))
+        else if a.real == b.real then Jet(a.real, a.infinitesimal.zip(b.infinitesimal).map((x, y) => (x + y) / 2))
         else if first then a
         else b
       def min(a: Jet[Double], b: Jet[Double]): Jet[Double] = select(a, b, a.real < b.real)
@@ -92,7 +88,7 @@ object ForwardDiff:
       override def mod(a: Jet[Double], b: Jet[Double]): Jet[Double] =
         val v = summon[MathPiecewise[Double]].mod(a.real, b.real)
         val quotient = scala.math.rint((a.real - v) / b.real)
-        Jet(v, a.infinitesimal.zip(b.infinitesimal).map((x, y) => x - quotient * y))
+        Jet(v, a.infinitesimal.zip(b.infinitesimal).map((x, y) => x - scale(quotient, y)))
       end mod
 
       // Never reached: liftToJet replaces or rejects these.
