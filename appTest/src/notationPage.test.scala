@@ -135,7 +135,7 @@ class NotationPageTest extends PlaywrightTestBase:
     check("p = h_1\nh_i = x_i + g_j", "Line 2: j is only on the right")
     check("p = sum_i h_i\nh_i = x_i", "Line 1: h is used before it is defined")
     check("h_i = x_i\nh_i = y_i", "Line 2: h is already defined")
-    check("", "Write a formula")
+    check("", "There is no formula")
     check("C_ik = sum_j A_ij B_jk + (", "")
     field("Formula").fill("sum_i x_i^2")
     assertThat(error).hasCount(0)

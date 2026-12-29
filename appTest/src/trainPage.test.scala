@@ -26,7 +26,7 @@ class TrainPageTest extends PlaywrightTestBase:
 
   test("a step reduces the loss, and reset goes back") {
     openTrainPage()
-    assertThat(page.locator(".train-loss math")).isVisible()
+    assertThat(page.locator(".index-math math")).hasCount(3)
     assertEquals(shape("W"), (4, 2))
     assertEquals(shape("b"), (4, 1))
     assertEquals(shape("c"), (1, 1))
@@ -74,9 +74,7 @@ class TrainPageTest extends PlaywrightTestBase:
   test("a different formula can be trained") {
     openTrainPage()
     field("Rows").fill("1, 3\n2, 5\n3, 7") // y = 2x + 1
-    field("Loss").fill("sum_i (sum_j w_j x_ij + c - y_i)^2")
-    assertThat(error).containsText("Prediction")
-    field("Prediction for row i").fill("sum_j w_j x_ij + c")
+    field("Lines").fill("p_i = sum_j w_j x_ij + c\nL = sum_i (p_i - y_i)^2")
     assertThat(error).hasCount(0)
     assertThat(field("Size of k")).hasCount(0)
     field("Learning rate").fill("0.02")
@@ -95,18 +93,19 @@ class TrainPageTest extends PlaywrightTestBase:
     assertThat(error).hasText("Data: Line 2 has 2 numbers, but the first row has 3")
     field("Rows").fill("1, 2, 3\n4, 5, 6")
     assertThat(error).hasCount(0)
-    field("Loss").fill("sum_i (x_ij - y_i)^2")
+    field("Lines").fill("sum_(ij) (x_ij - y_i)^2")
     assertThat(error).containsText("no parameters")
-    field("Loss").fill("(sum_i v x_ij")
-    assertThat(error).containsText("Loss: ")
-    field("Loss").fill("v x_ij")
+    field("Lines").fill("(sum_i v x_ij")
+    assertThat(error).containsText("Network: ")
+    field("Lines").fill("p_i = sum_j w_j x_ij\nL = p_i - y_i")
+    assertThat(error).containsText("Line 2: i is only on the right")
+    field("Lines").fill("p_i = sum_j w_j x_ij\nL_i = p_i - y_i")
     assertThat(error).containsText("Sum over them first")
   }
 
   test("training stops if the learning rate is too large") {
     openTrainPage()
-    field("Loss").fill("sum_i (sum_j w_j x_ij + c - y_i)^2")
-    field("Prediction for row i").fill("sum_j w_j x_ij + c")
+    field("Lines").fill("p_i = sum_j w_j x_ij + c\nL = sum_i (p_i - y_i)^2")
     field("Learning rate").fill("10")
     button("Run 2000 steps").click()
     assertThat(error).containsText("Try a smaller learning rate")
@@ -161,11 +160,55 @@ class TrainPageTest extends PlaywrightTestBase:
 
   test("the explanation is right that without a hidden layer the loss settles at 1") {
     openTrainPage()
-    val formulas = page.locator(".train-explanation code").allTextContents().asScala
-    field("Loss").fill(formulas(0))
-    field("Prediction for row i").fill(formulas(1))
+    field("Lines").fill(page.locator(".train-explanation pre").first().textContent())
     run()
     assertEqualsDouble(loss, 1.0, 0.001)
     predictions.foreach(assertEqualsDouble(_, 0.5, 0.001))
+  }
+
+  test("another layer can be added, as the explanation says") {
+    openTrainPage()
+    field("Lines").fill(page.locator(".train-explanation pre").last().textContent())
+    assertThat(field("Size of m")).isVisible()
+    assertThat(page.locator(".train-layer")).hasCount(4)
+    field("Size of m").fill("3")
+    assertThat(page.locator("[data-parameter='V'] tr")).hasCount(3)
+    assertEquals(shape("V"), (3, 4))
+    run()
+    assert(loss < 0.01, loss)
+  }
+
+  // ── Layers ────────────────────────────────────────────────────────────────
+
+  test("each layer shows what it makes, and its parameters") {
+    openTrainPage()
+    def layer(name: String) = page.locator(s"[data-layer='$name']")
+    assertThat(layer("Layer 1")).containsText("4 numbers for each row, made from x, using 12 parameters.")
+    assertThat(layer("Layer 1").locator("[data-parameter]")).hasCount(2)
+    assertThat(layer("Layer 2")).containsText("One number for each row, made from h, using 5 parameters.")
+    assertThat(layer("Loss")).containsText("One number, made from p and y.")
+    assertThat(layer("Loss").locator("[data-parameter]")).hasCount(0)
+  }
+
+  test("the hidden numbers of each row lead to its prediction") {
+    openTrainPage()
+    button("Step").click()
+    assertThat(page.locator(".train-steps")).hasText("1")
+    def numbers(selector: String) = page.locator(selector).allTextContents().asScala.toList.map(_.toDouble)
+    assertEquals(page.locator(".train-predictions th").allTextContents().asScala.toList, List("x1", "x2", "h1", "h2", "h3", "h4", "p", "y"))
+    val (v, c) = (numbers("[data-parameter='v'] td"), numbers("[data-parameter='c'] td").head)
+    val hidden = numbers(".train-hidden").grouped(4).toList
+    assertEquals(hidden.size, 4)
+    hidden.zip(predictions).foreach((h, p) => assertEqualsDouble(h.zip(v).map(_ * _).sum + c, p, 0.005))
+  }
+
+  test("a loss in one line still works, without predictions") {
+    openTrainPage()
+    field("Lines").fill("sum_i (sum_k v_k tanh(sum_j W_kj x_ij + b_k) + c - y_i)^2")
+    assertThat(page.locator(".train-layer")).hasCount(1)
+    assertThat(page.locator(".train-predicted")).hasCount(0)
+    assertThat(page.locator(".train-results")).containsText("give them a line of their own")
+    run()
+    assert(loss < 0.01, loss)
   }
 end TrainPageTest

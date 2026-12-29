@@ -1552,15 +1552,6 @@ wa-divider {
   margin-top: 1.25rem;
 }
 
-.train-prediction {
-  margin-top: 1.5rem;
-}
-
-.train-loss .rendered-math,
-.train-prediction .rendered-math {
-  overflow-x: auto;
-}
-
 .train-page wa-card .train-note {
   margin-top: 1rem;
   color: var(--train-text-secondary);
@@ -1590,6 +1581,36 @@ wa-divider {
 
 .train-predicted {
   font-weight: 600;
+}
+
+.train-layer {
+  padding: 0.5rem 0 1rem;
+}
+
+.train-layer + .train-layer {
+  border-top: 1px solid var(--train-grid);
+}
+
+.train-layer h3 {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+  margin: 0.75rem 0 0;
+}
+
+.train-parameters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 2.5rem;
+  align-items: flex-start;
+}
+
+.train-hidden {
+  color: var(--train-text-secondary);
+}
+
+.train-explanation pre {
+  margin: 0.5rem 0;
 }
 
 .train-parameter {
