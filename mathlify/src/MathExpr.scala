@@ -57,6 +57,17 @@ object MathExpr:
   /** True if the delimiters denote an operation, such as `|x|`, rather than plain grouping. */
   private[mathlify] def isMeaningfulBracket(open: String, close: String): Boolean =
     meaningfulDelimiters(open) || meaningfulDelimiters(close)
+
+  /** Functions written with delimiters. Both parsers represent `abs(x)` as `BracketGroup("|", "|", x)`, and so on. */
+  private[mathlify] val delimitedFunctions: Map[String, (String, String)] =
+    Map("abs" -> ("|", "|"), "norm" -> ("∥", "∥"), "floor" -> ("⌊", "⌋"), "ceil" -> ("⌈", "⌉"))
+
+  private val functionOfDelimiters: Map[(String, String), String] =
+    delimitedFunctions.map(_.swap) + (("∣", "∣") -> "abs") // `|x|` uses a different bar from `abs(x)`
+
+  /** The function that a matching pair of delimiters denotes, e.g. `floor` for ⌊ ⌋. */
+  private[mathlify] def delimiterFunction(open: String, close: String): Option[String] =
+    functionOfDelimiters.get((open, close))
 end MathExpr
 
 /** Convenience alias for the common Double-specialised AST. */

@@ -23,7 +23,7 @@ class CoreSuite extends FunSuite:
   }
 
   test("both parsers elaborate to the same Core") {
-    List("-x^2", "x + 2 y", "2 sin(x) - y", "sqrt(x)", "x_1 * y", "2 (x + y)", "exp(-x)", "pi x").foreach { s =>
+    List("-x^2", "x + 2 y", "2 sin(x) - y", "sqrt(x)", "x_1 * y", "2 (x + y)", "exp(-x)", "pi x", "2|x| - y", "|x||y|", "|x|^2", "norm(x + y)/2", "floor(x) ceil(y)").foreach { s =>
       assert(parsed(s).isRight, s"$s: ${parsed(s)}")
       assertEquals(ascii(s), parsed(s))
     }
@@ -48,12 +48,23 @@ class CoreSuite extends FunSuite:
   }
 
   test("expressions without a computational meaning are rejected") {
-    List("|x|", "x = y", "x +", "", "sum_(i=1)^n i", "((1,2),(3,4))").foreach { s =>
+    List("x = y", "x +", "", "sum_(i=1)^n i", "((1,2),(3,4))").foreach { s =>
       assert(ascii(s).isLeft, s"$s: ${ascii(s)}")
     }
-    List("int_0^1 x", "sum_{i=1}^n i", "f(x)", "sin(x, y)").foreach { s =>
+    List("int_0^1 x", "sum_{i=1}^n i", "f(x)", "sin(x, y)", "abs(x, y)").foreach { s =>
       assert(parsed(s).isLeft, s"$s: ${parsed(s)}")
     }
+  }
+
+  test("abs, norm, floor and ceil") {
+    List("|x|" -> UnaryOp.Abs, "abs(x)" -> UnaryOp.Abs, "norm(x)" -> UnaryOp.Norm, "floor(x)" -> UnaryOp.Floor, "ceil(x)" -> UnaryOp.Ceil).foreach { (s, op) =>
+      assertEquals(parsed(s), Right(Unary(op, x)), s)
+      assertEquals(ascii(s), Right(Unary(op, x)), s)
+    }
+  }
+
+  test("mismatched delimiters are rejected") {
+    assertEquals(elaborate(MathExpr.BracketGroup("⌊", "⌉", MathExpr.Symbol("x"))), Left("Unsupported brackets: ⌊ ⌉"))
   }
 
   // ── analysis ─────────────────────────────────────────────────────────────────
@@ -75,6 +86,26 @@ class CoreSuite extends FunSuite:
   test("every function lowers to its own operation") {
     val expected = Map[String, Double => Double]("sin" -> math.sin, "cos" -> math.cos, "tan" -> math.tan, "exp" -> math.exp, "log" -> math.log, "sqrt" -> math.sqrt)
     expected.foreach((name, f) => assertClose(parsed(s"$name(x)").flatMap(lower(_, Map("x" -> 0.7))), f(0.7)))
+  }
+
+  test("abs, norm, floor and ceil lower to Double") {
+    List("|x|" -> 1.5, "norm(x)" -> 1.5, "floor(x)" -> -2.0, "ceil(x)" -> -1.0).foreach { (s, expected) =>
+      assertClose(parsed(s).flatMap(lower(_, Map("x" -> -1.5))), expected)
+    }
+  }
+
+  test("abs and norm differ for vectors") {
+    import CoreSuite.{Vec, given}
+    val env = Map("x" -> Vec(3, -4))
+    assertEquals(parsed("|x|").flatMap(lower(_, env)), Right(Vec(3, 4)))
+    assertEquals(parsed("norm(x)").flatMap(lower(_, env)), Right(Vec(5)))
+  }
+
+  test("an algebra without MathPiecewise reports them as unsupported") {
+    import CoreSuite.{Code, given}
+    val env = Map("x" -> Code("x"))
+    assertEquals(parsed("|x|").flatMap(lower(_, env)), Left("abs is not supported for this type"))
+    assertEquals(Evaluator.eval(MathExpr.BracketGroup("⌊", "⌋", MathExpr.Symbol("x")), env), EvalError("floor is not supported for this type"))
   }
 
   test("unbound variables and indexing a Double are errors") {
@@ -122,7 +153,11 @@ object CoreSuite:
   /** A vector whose length-1 values broadcast. */
   case class Vec(values: Double*)
 
-  given MathTrig[Vec] = new SimpleAlgebra[Vec]:
+  given MathTrig[Vec] = new SimpleAlgebra[Vec] with MathPiecewise[Vec]:
+    def abs(a: Vec): Vec = un("abs", math.abs)(a)
+    def floor(a: Vec): Vec = un("floor", math.floor)(a)
+    def ceil(a: Vec): Vec = un("ceil", math.ceil)(a)
+    override def norm(a: Vec): Vec = Vec(math.sqrt(a.values.map(v => v * v).sum))
     def fromDouble(d: Double): Vec = Vec(d)
     def un(name: String, f: Double => Double)(a: Vec): Vec = Vec(a.values.map(f)*)
     def bin(name: String, f: (Double, Double) => Double)(a: Vec, b: Vec): Vec =

@@ -34,6 +34,9 @@ end MathIndex
 object Core:
   enum UnaryOp:
     case Neg, Sin, Cos, Tan, Exp, Log, Sqrt
+
+    /** These need a [[MathPiecewise]] to lower. `Norm` is separate from `Abs` because they differ for vectors and tensors. */
+    case Abs, Norm, Floor, Ceil
   end UnaryOp
 
   enum BinaryOp:
@@ -51,7 +54,11 @@ object Core:
     "tan" -> UnaryOp.Tan,
     "exp" -> UnaryOp.Exp,
     "log" -> UnaryOp.Log,
-    "sqrt" -> UnaryOp.Sqrt
+    "sqrt" -> UnaryOp.Sqrt,
+    "abs" -> UnaryOp.Abs,
+    "norm" -> UnaryOp.Norm,
+    "floor" -> UnaryOp.Floor,
+    "ceil" -> UnaryOp.Ceil
   )
 
   private val constants: Map[String, Double] = Map(
@@ -62,7 +69,7 @@ object Core:
     "∞" -> Double.PositiveInfinity
   )
 
-  // Delimiters that only group. Others, such as |x|, carry a meaning we do not support.
+  // Delimiters that only group. Others are a function, such as |x|, or have no meaning here.
   private val grouping: Set[(String, String)] = Set(("(", ")"), ("[", "]"), ("{", "}"), ("", ""))
 
   // ── Analysis ──────────────────────────────────────────────────────────────
@@ -116,7 +123,8 @@ object Core:
     case ExprSeq(items)               => elaborateSeq(items)
     case Group(e)                     => elaborate(e)
     case BracketGroup(open, close, e) =>
-      if grouping((open, close)) then elaborate(e) else Left(s"Unsupported brackets: $open $close")
+      if grouping((open, close)) then elaborate(e)
+      else delimiterFunction(open, close).toRight(s"Unsupported brackets: $open $close").flatMap(call(_, e))
     case Style(_, e) => elaborate(e)
     case Color(_, e) => elaborate(e)
 
@@ -201,15 +209,19 @@ object Core:
           a <- idx.index(from, at)
         yield a
       case Unary(op, arg) =>
-        go(arg).map { a =>
+        go(arg).flatMap { a =>
           op match
-            case UnaryOp.Neg  => alg.negate(a)
-            case UnaryOp.Sin  => alg.sin(a)
-            case UnaryOp.Cos  => alg.cos(a)
-            case UnaryOp.Tan  => alg.tan(a)
-            case UnaryOp.Exp  => alg.exp(a)
-            case UnaryOp.Log  => alg.log(a)
-            case UnaryOp.Sqrt => alg.sqrt(a)
+            case UnaryOp.Neg   => Right(alg.negate(a))
+            case UnaryOp.Sin   => Right(alg.sin(a))
+            case UnaryOp.Cos   => Right(alg.cos(a))
+            case UnaryOp.Tan   => Right(alg.tan(a))
+            case UnaryOp.Exp   => Right(alg.exp(a))
+            case UnaryOp.Log   => Right(alg.log(a))
+            case UnaryOp.Sqrt  => Right(alg.sqrt(a))
+            case UnaryOp.Abs   => MathPiecewise.applyNamed("abs", a)
+            case UnaryOp.Norm  => MathPiecewise.applyNamed("norm", a)
+            case UnaryOp.Floor => MathPiecewise.applyNamed("floor", a)
+            case UnaryOp.Ceil  => MathPiecewise.applyNamed("ceil", a)
         }
       case Binary(op, l, r) =>
         for

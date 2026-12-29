@@ -307,7 +307,10 @@ object Evaluator:
             case "exp"  => Numeric(alg.exp(a))
             case "log"  => Numeric(alg.log(a))
             case "sqrt" => Numeric(alg.sqrt(a))
-            case other  => EvalError(s"Unsupported function: $other")
+            case other  =>
+              MathPiecewise.applyNamed[A](other, a) match
+                case Right(v) => Numeric(v)
+                case Left(m)  => EvalError(m)
         case List(e: EvalError) => e
         case _                  => EvalError(s"Unsupported function call: $name")
     case Root(None, rad) =>
@@ -333,9 +336,12 @@ object Evaluator:
         end match
       else EvalError(s"Cannot evaluate subscript with non-Double index: ${n.getClass.getSimpleName}")
     case Group(e)                                           => evalImpl(e, env)
-    case BracketGroup(o, c, _) if isMeaningfulBracket(o, c) => EvalError(s"Unsupported brackets: $o $c")
-    case BracketGroup(_, _, c)                              => evalImpl(c, env)
-    case Fraction(n, d)                                     =>
+    case BracketGroup(o, c, e) if isMeaningfulBracket(o, c) =>
+      delimiterFunction(o, c) match
+        case Some(name) => evalImpl(FunctionCall(name, List(e)), env)
+        case None       => EvalError(s"Unsupported brackets: $o $c")
+    case BracketGroup(_, _, c) => evalImpl(c, env)
+    case Fraction(n, d)        =>
       (evalImpl(n, env), evalImpl(d, env)) match
         case (Numeric(a), Numeric(b)) =>
           if b == alg.zero then EvalError("Division by zero")

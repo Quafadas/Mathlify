@@ -15,7 +15,7 @@ The library is published under the `io.github.quafadas` organisation as `mathlif
 | Capability | Entry Point | Details |
 |---|---|---|
 | **AsciiMath → AST** | `AsciiMath.translate(input): Either[String, MathExpr[Double]]` | Full AsciiMath grammar: Greek letters, operators, brackets, subscripts, superscripts, fractions (`/`), roots, sums, integrals, text nodes, colour/style annotations, vectors, and matrices. |
-| **Simple math string → AST** | `MathParser.parse(input): Either[String, MathExpr[Double]]` | Lighter-weight parser using fastparse. Supports numbers, symbols, `+`, `-`, `*`, `/`, `^`, parentheses, function calls (`sin`, `cos`, `exp`, `log`, `sqrt`), subscripts, sums, integrals. |
+| **Simple math string → AST** | `MathParser.parse(input): Either[String, MathExpr[Double]]` | Lighter-weight parser using fastparse. Supports numbers, symbols, `+`, `-`, `*`, `/`, `^`, parentheses, function calls (`sin`, `cos`, `exp`, `log`, `sqrt`), `\|x\|`, `abs`, `norm`, `floor`, `ceil`, subscripts, sums, integrals. |
 
 Both parsers produce the same `MathExpr[A]` AST.
 
@@ -79,9 +79,10 @@ MathRing[A]   — zero, one, fromLong, fromDouble, plus, minus, times, negate
   └─ MathField[A]   — + div
        └─ MathPow[A]     — + pow
             └─ MathTrig[A]     — + sin, cos, tan, exp, log, sqrt
+                 └─ MathPiecewise[A]  — + abs, norm, floor, ceil (optional)
 ```
 
-A `given MathTrig[Double]` is provided out of the box. To evaluate over a custom numeric type, provide a `MathTrig[YourType]` instance.
+A `given MathTrig[Double]` is provided out of the box. To evaluate over a custom numeric type, provide a `MathTrig[YourType]` instance. To support `|x|`, `norm`, `floor` and `ceil` as well, make it a `MathPiecewise[YourType]`; otherwise they are reported as unsupported. The AD modules do not support them yet.
 
 `MathShow[A]` controls display formatting (e.g. `3.0` renders as `"3"` for `Double`).
 

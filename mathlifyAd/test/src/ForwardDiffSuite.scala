@@ -184,4 +184,12 @@ class ForwardDiffSuite extends FunSuite:
     )
   }
 
+  // ── Unsupported functions ─────────────────────────────────────────────────
+
+  test("forward: |x|, norm, floor and ceil are errors") {
+    List("|x|", "norm(x)", "floor(x)", "ceil(x)").foreach { s =>
+      assert(ForwardDiff.gradient(AsciiMath.translate(s).toOption.get, Map("x" -> -3.0)).isLeft, s)
+    }
+  }
+
 end ForwardDiffSuite
