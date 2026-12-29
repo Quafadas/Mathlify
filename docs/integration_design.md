@@ -82,7 +82,7 @@ MathRing[A]   — zero, one, fromLong, fromDouble, plus, minus, times, negate
                  └─ MathPiecewise[A]  — + abs, norm, floor, ceil (optional)
 ```
 
-A `given MathTrig[Double]` is provided out of the box. To evaluate over a custom numeric type, provide a `MathTrig[YourType]` instance. To support `|x|`, `norm`, `floor` and `ceil` as well, make it a `MathPiecewise[YourType]`; otherwise they are reported as unsupported. The AD modules do not support them yet.
+A `given MathTrig[Double]` is provided out of the box. To evaluate over a custom numeric type, provide a `MathTrig[YourType]` instance. To support `|x|`, `norm`, `floor` and `ceil` as well, make it a `MathPiecewise[YourType]`; otherwise they are reported as unsupported. Both AD modes differentiate `|x|` and scalar `norm` (slope `sign(x)`, and 0 at `x = 0`), but reject `floor` and `ceil` of anything containing a variable, because their gradient is 0 between integers and undefined at them.
 
 `MathShow[A]` controls display formatting (e.g. `3.0` renders as `"3"` for `Double`).
 

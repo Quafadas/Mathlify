@@ -227,6 +227,7 @@ object ReverseADPage:
         case mathlify.ReverseDiff.Op.ExpOp  => "exp"
         case mathlify.ReverseDiff.Op.LogOp  => "log"
         case mathlify.ReverseDiff.Op.SqrtOp => "√"
+        case mathlify.ReverseDiff.Op.AbsOp  => "|·|"
 
       val adjText =
         if backStepIdx > 0 then s"adj=${fmt(currentAdjoints(i))}"
@@ -560,6 +561,7 @@ object ReverseADPage:
               case mathlify.ReverseDiff.Op.ExpOp  => "exp"
               case mathlify.ReverseDiff.Op.LogOp  => "log"
               case mathlify.ReverseDiff.Op.SqrtOp => "sqrt"
+              case mathlify.ReverseDiff.Op.AbsOp  => "abs"
             val adj = currentAdjoints(i)
             val adjStr = if backStepIdx == 0 && i != rr.tape.length - 1 then "—" else fmt(adj)
             val isOutput = i == rr.tape.length - 1

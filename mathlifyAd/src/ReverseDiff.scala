@@ -23,7 +23,7 @@ object ReverseDiff:
     case Const // literal constant
     case Var(name: String) // input variable
     case AddOp, SubOp, MulOp, DivOp, PowOp, NegOp
-    case SinOp, CosOp, TanOp, ExpOp, LogOp, SqrtOp
+    case SinOp, CosOp, TanOp, ExpOp, LogOp, SqrtOp, AbsOp
   end Op
 
   /** A single node in the computation tape. */
@@ -102,6 +102,7 @@ object ReverseDiff:
         go(inner).map { i =>
           builder.add(Op.NegOp, -builder.result(i).value, List(i), "neg")
         }
+      case StepFunction(name, arg)       => StepFunction.constant(name, arg).map(v => builder.add(Op.Const, v, Nil, v.toFmtString))
       case FunctionCall(name, List(arg)) => unaryFn(arg, name)
       case Fraction(n, d)                => binOp(n, d, Op.DivOp, _ / _, "÷")
       case Root(None, rad)               => unaryFn(rad, "sqrt")
@@ -116,10 +117,11 @@ object ReverseDiff:
           ri <- go(rad)
           inv <- binOp(Number(1.0), deg, Op.DivOp, _ / _, "÷")
         yield builder.add(Op.PowOp, math.pow(builder.result(ri).value, builder.result(inv).value), List(ri, inv), "root")
-      case Group(inner)                                       => go(inner)
-      case BracketGroup(o, c, _) if isMeaningfulBracket(o, c) => Left(s"Unsupported brackets: $o $c")
-      case BracketGroup(_, _, inner)                          => go(inner)
-      case Superscript(b, exp)                                =>
+      case Group(inner)                                           => go(inner)
+      case BracketGroup(o, c, inner) if isMeaningfulBracket(o, c) =>
+        delimiterFunction(o, c).toRight(s"Unsupported brackets: $o $c").flatMap(unaryFn(inner, _))
+      case BracketGroup(_, _, inner) => go(inner)
+      case Superscript(b, exp)       =>
         for
           bi <- go(b)
           ei <- go(exp)
@@ -155,13 +157,14 @@ object ReverseDiff:
       go(arg).map { i =>
         val v = builder.result(i).value
         val (op, result) = name match
-          case "sin"  => (Op.SinOp, math.sin(v))
-          case "cos"  => (Op.CosOp, math.cos(v))
-          case "tan"  => (Op.TanOp, math.tan(v))
-          case "exp"  => (Op.ExpOp, math.exp(v))
-          case "log"  => (Op.LogOp, math.log(v))
-          case "sqrt" => (Op.SqrtOp, math.sqrt(v))
-          case other  => (Op.Const, Double.NaN) // will error
+          case "sin"          => (Op.SinOp, math.sin(v))
+          case "cos"          => (Op.CosOp, math.cos(v))
+          case "tan"          => (Op.TanOp, math.tan(v))
+          case "exp"          => (Op.ExpOp, math.exp(v))
+          case "log"          => (Op.LogOp, math.log(v))
+          case "sqrt"         => (Op.SqrtOp, math.sqrt(v))
+          case "abs" | "norm" => (Op.AbsOp, math.abs(v)) // the same for scalars
+          case other          => (Op.Const, Double.NaN) // will error
         builder.add(op, result, List(i), name)
       }
 
@@ -363,6 +366,12 @@ object ReverseDiff:
           case Op.SqrtOp =>
             val List(pi) = node.parents: @unchecked
             pushAdj(steps, adjoints, pi, adj / (2.0 * node.value), i, s"∂√a/∂a = 1/(2√a) = ${(1.0 / (2.0 * node.value)).toFmtString}")
+
+          case Op.AbsOp =>
+            // At 0, where |a| has a kink, this uses the subgradient 0
+            val List(pi) = node.parents: @unchecked
+            val sign = math.signum(tape(pi).value)
+            pushAdj(steps, adjoints, pi, adj * sign, i, s"∂|a|/∂a = sign(a) = ${sign.toFmtString}")
       end if
     end for
     (adjoints, steps.toList)
