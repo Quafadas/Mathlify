@@ -1,0 +1,129 @@
+package mathlify
+
+import Core.*
+import vecxt.all.*
+
+/** Evaluates and differentiates expressions with indices on vecxt's `NDArray`.
+  *
+  * {{{
+  * import mathlify.VecxtBackend.given
+  *
+  * TensorReverseDiff.gradient(expr, Map("A" -> a, "x" -> x, "y" -> y))
+  * }}}
+  *
+  * Written to be simple rather than fast: arrays are expanded to the same shape before they are combined, and `sum_j A_ij B_jk` computes every product before adding them up.
+  */
+object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
+
+  /** An array with a name for each axis, all different. */
+  case class Named(axes: List[Axis], array: NDArray[Double])
+
+  given backend: TensorBackend[NDArray[Double], Named] = this
+
+  def shape(in: NDArray[Double]): List[Int] = in.shape.toList
+
+  def read(in: NDArray[Double], axes: List[Axis]): Named =
+    val names = axes.distinct
+    if names.size == axes.size then Named(axes, in)
+    else
+      // A step along the diagonal is a step along each of the axes
+      def total(name: Axis, steps: Array[Int]) = axes.zip(steps).collect { case (`name`, step) => step }.sum
+      val shape = names.map(name => in.shape(axes.indexOf(name)))
+      Named(names, copy(in, shape, names.map(total(_, in.strides))))
+    end if
+  end read
+
+  /** The elements at these steps from the first one, without any overlap with `in`. */
+  private def copy(in: NDArray[Double], shape: List[Int], strides: List[Int]): NDArray[Double] =
+    fromElements(shape, positions(shape).map(at => in.data(in.offset + at.zip(strides).map(_ * _).sum)).toArray)
+
+  /** Every position in an array of this shape, in the order in which vecxt stores them: the first axis varies fastest. */
+  private def positions(shape: List[Int]): Iterator[List[Int]] = TensorEvaluator.positions(shape.reverse).map(_.reverse)
+
+  private def fromElements(shape: List[Int], elements: Array[Double]): NDArray[Double] =
+    if shape.isEmpty then NDArray.scalar(elements(0)) else NDArray(elements, shape.toArray)
+
+  def write(a: Named, axes: List[Axis]): NDArray[Double] =
+    val arranged = arrange(a, axes, Map.empty)
+    copy(arranged, arranged.shape.toList, arranged.strides.toList) // so that changing the result in place can't change an input
+  end write
+
+  def axes(a: Named): List[Axis] = a.axes
+
+  def literal(value: Double): Named = Named(Nil, NDArray.scalar(value))
+
+  // ── Combining arrays ──────────────────────────────────────────────────────
+
+  /** `a` with exactly these axes, in this order. Any that it lacks are added with their size from `extents`, repeating it. */
+  private def arrange(a: Named, axes: List[Axis], extents: Map[Axis, Int]): NDArray[Double] =
+    val present = axes.filter(a.axes.contains)
+    val reordered = if present == a.axes then a.array else a.array.transpose(present.map(a.axes.indexOf(_)).toArray)
+    val expanded = axes.zipWithIndex.foldLeft(reordered) { case (array, (axis, k)) => if a.axes.contains(axis) then array else array.unsqueeze(k) }
+    val sizes = a.axes.zip(a.array.shape).toMap
+    expanded.broadcastTo(axes.map(axis => sizes.getOrElse(axis, extents(axis))).toArray)
+  end arrange
+
+  /** Give all of these the same axes. */
+  private def align(as: Named*): (List[Axis], Seq[NDArray[Double]]) =
+    val extents = as.flatMap(a => a.axes.zip(a.array.shape)).toMap
+    val axes = as.toList.flatMap(_.axes).distinct
+    (axes, as.map(arrange(_, axes, extents)))
+  end align
+
+  def unary(op: UnaryOp, a: Named): Either[String, Named] =
+    val result = op match
+      case UnaryOp.Neg                => Right(a.array.neg)
+      case UnaryOp.Exp                => Right(a.array.exp)
+      case UnaryOp.Log                => Right(a.array.log)
+      case UnaryOp.Sqrt               => Right(a.array.sqrt)
+      case UnaryOp.Tanh               => Right(a.array.tanh)
+      case UnaryOp.Abs | UnaryOp.Norm => Right(a.array.abs)
+      case _                          => elementwise(a.array.shape, a.array.toArray.map(op.applyTo(_))) // vecxt doesn't have these
+    result.map(Named(a.axes, _))
+  end unary
+
+  def binary(op: BinaryOp, a: Named, b: Named): Either[String, Named] =
+    val (axes, arrays) = align(a, b)
+    val (l, r) = (arrays(0), arrays(1))
+    val result = op match
+      case BinaryOp.Add => Right(l + r)
+      case BinaryOp.Sub => Right(l - r)
+      case BinaryOp.Mul => Right(l * r)
+      case BinaryOp.Div => Right(l / r)
+      case _            => elementwise(l.shape, l.toArray.zip(r.toArray).map(op.applyTo(_, _)))
+    result.map(Named(axes, _))
+  end binary
+
+  private def elementwise(shape: Array[Int], values: Array[Either[String, Double]]): Either[String, NDArray[Double]] =
+    values.collectFirst { case Left(m) => m }.toLeft(fromElements(shape.toList, values.collect { case Right(v) => v }))
+
+  def sum(a: Named, axis: Axis): Named = Named(a.axes.filterNot(_ == axis), a.array.sum(a.axes.indexOf(axis)))
+
+  def repeat(a: Named, axis: Axis, size: Int): Named =
+    val axes = a.axes :+ axis
+    Named(axes, arrange(a, axes, Map(axis -> size)))
+  end repeat
+
+  def scatter(a: Named, from: List[Axis], to: List[Axis]): Named =
+    val renamed = Named(a.axes.map(axis => to(from.indexOf(axis))), a.array)
+    if renamed.axes.size == to.size then renamed
+    else
+      val shape = from.map(axis => a.array.shape(a.axes.indexOf(axis)))
+      val elements = positions(shape).map { at =>
+        val position = from.zip(at).distinct.toMap
+        val onDiagonal = from.zip(at).forall((axis, i) => position(axis) == i)
+        if onDiagonal then a.array.data(a.array.offset + a.axes.zip(a.array.strides).map((axis, step) => position(axis) * step).sum) else 0.0
+        end if
+      }
+      Named(to, fromElements(shape, elements.toArray))
+    end if
+  end scatter
+
+  def ifLess(a: Named, b: Named, yes: Named, no: Named): Named = choose(a, b, yes, no)(_ < _)
+  def ifEqual(a: Named, b: Named, yes: Named, no: Named): Named = choose(a, b, yes, no)(_ =:= _)
+
+  private def choose(a: Named, b: Named, yes: Named, no: Named)(test: (NDArray[Double], NDArray[Double]) => NDArray[Boolean]): Named =
+    val (axes, arrays) = align(a, b, yes, no)
+    Named(axes, where(test(arrays(0), arrays(1)), arrays(2), arrays(3)))
+  end choose
+end VecxtBackend

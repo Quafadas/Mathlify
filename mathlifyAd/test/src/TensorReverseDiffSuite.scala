@@ -117,45 +117,9 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
 
   // ── Random expressions ────────────────────────────────────────────────────
 
-  /** Every value of moderate size, and no operation at or very near a point where it has no derivative. */
-  private def isRegular(expr: Core, env: Env): Boolean =
-    val away = 1e-2
-    def ok(node: TensorBackend.Node[ReferenceBackend.Named[Double]]): Boolean =
-      def arg(k: Int): Vector[Double] = node.args(k).value.values
-      def pairs(f: (Double, Double) => Boolean): Boolean =
-        val (l, r) = (node.args(0).value, node.args(1).value)
-        val extents = (l.extents ++ r.extents).distinct
-        TensorEvaluator.positions(extents.map(_._2)).map(extents.map(_._1).zip(_).toMap).forall(at => f(l.at(at), r.at(at)))
-      end pairs
-      node.value.values.forall(_.abs <= 1e3) && node.args.forall(ok) && (node.expr match
-        case Unary(op, _) =>
-          import UnaryOp.*
-          op match
-            case Abs | Norm | Log | Sqrt => arg(0).forall(_.abs > away)
-            case Arcsin | Arccos         => arg(0).forall(_.abs < 1 - away)
-            case Tan                     => arg(0).forall(v => math.cos(v).abs > away)
-            case _                       => true
-          end match
-        case Binary(op, _, exponent) =>
-          import BinaryOp.*
-          op match
-            case Div       => arg(1).forall(_.abs > away)
-            case Pow       => pairs((b, e) => b > away || (exponent.isInstanceOf[Lit] && e.isWhole && b.abs > away))
-            case Min | Max => pairs((a, b) => (a - b).abs > away)
-            case Mod       => pairs((a, b) => b.abs > away && (a / b - (a / b).round).abs > away)
-            case _         => true
-          end match
-        case _ => true)
-    end ok
-    TensorEvaluator
-      .extents(expr, env.view.mapValues(_.shape).toMap, RandomTensorExpr.sizes)
-      .flatMap(TensorBackend.trace[Tensor[Double], ReferenceBackend.Named[Double]](expr, env, _))
-      .exists(ok)
-  end isRegular
-
   property("the gradient is that of Spire") {
     forAll(RandomTensorExpr.scalar, RandomTensorExpr.env) { (expr: Core, env: Env) =>
-      isRegular(expr, env) ==> {
+      RandomTensorExpr.isRegular(expr, env) ==> {
         (TensorReverseDiff.gradient(expr, env, RandomTensorExpr.sizes), spire(expr, env, RandomTensorExpr.sizes)) match
           case (Right(r), Right(f)) =>
             def flat(g: Gradient[Tensor[Double]]) = (g.value +: freeVars(expr).map(g.partials)).flatMap(values)
