@@ -96,8 +96,7 @@ object AsciiMath:
         sym match
           case Some(infix) if infix.ttype == INFIX && infix.input != "/" =>
             val rest1 = skipWS(s1.substring(infix.input.length))
-            val (argOpt, rest2) = parseSexpr(rest1, depth)
-            val arg = stripBrackets(argOpt.getOrElse(Operator("□")))
+            val (arg, rest2) = if infix.input == "_" then parseSubscript(node, rest1, depth) else parseScript(rest1, depth)
             val isUO = sym1Opt.exists(s => s.ttype == UNDEROVER || s.ttype == UNARYUNDEROVER)
             if infix.input == "_" then
               // look ahead for optional ^
@@ -105,8 +104,7 @@ object AsciiMath:
               getSymbol(s2) match
                 case Some(sup) if sup.input == "^" =>
                   val rest3 = skipWS(s2.substring(1))
-                  val (arg2Opt, rest4) = parseSexpr(rest3, depth)
-                  val arg2 = stripBrackets(arg2Opt.getOrElse(Operator("□")))
+                  val (arg2, rest4) = parseScript(rest3, depth)
                   val combined =
                     if isUO then SubSup(node, arg, arg2)
                     else SubSup(node, arg, arg2)
@@ -123,8 +121,7 @@ object AsciiMath:
               getSymbol(s2) match
                 case Some(sub) if sub.input == "_" =>
                   val rest3 = skipWS(s2.substring(1))
-                  val (arg2Opt, rest4) = parseSexpr(rest3, depth)
-                  val arg2 = stripBrackets(arg2Opt.getOrElse(Operator("□")))
+                  val (arg2, rest4) = parseSubscript(node, rest3, depth)
                   val combined =
                     if isUO then SubSup(node, arg2, arg)
                     else SubSup(node, arg2, arg)
@@ -141,6 +138,71 @@ object AsciiMath:
         end match
     end match
   end parseScripted
+
+  private def parseScript(str: String, depth: Int): (MathExpr[Double], String) =
+    val (argOpt, rest) = parseSexpr(str, depth)
+    (stripBrackets(argOpt.getOrElse(Operator("□"))), rest)
+  end parseScript
+
+  // ── Runs of letters as subscripts ─────────────────────────────────────────
+
+  /** What follows `_`. Unlike standard AsciiMath, which takes only the first letter, all of the letters in `X_ij` are subscripts: it means the same as `X_(i j)`.
+    *
+    * Operators such as `log_b x`, `lim_x y` and `sum_i x_i` keep the standard reading.
+    */
+  private def parseSubscript(base: MathExpr[Double], str: String, depth: Int): (MathExpr[Double], String) =
+    val letters = str.takeWhile(_.isLetter)
+    val rest = str.substring(letters.length)
+    val inBrackets = bracketedLetters(str)
+    if !takesIndices(base) then parseScript(str, depth)
+    else if inBrackets.nonEmpty then (indices(inBrackets), str.substring(inBrackets.length + 2))
+    else if letters.isEmpty || isCommand(letters, rest) then parseScript(str, depth)
+    else (indices(letters), rest)
+    end if
+  end parseSubscript
+
+  private val greek: Map[String, MathExpr[Double]] =
+    rawSymbols.collect {
+      case s if s.ttype == CONST && s.output.length == 1 && isGreek(s.output.head) =>
+        s.input -> (if s.tag == "mi" then Symbol(s.output) else Operator(s.output))
+    }.toMap
+  private val greekNames: List[String] = greek.keys.toList.sortBy(-_.length)
+
+  // ɛ is what `varepsilon` gives
+  private def isGreek(c: Char): Boolean = (c >= 'Α' && c <= 'ϵ') || c == 'ɛ'
+
+  /** Anything but an operator, except that Greek capitals such as Γ are operators in the symbol table. */
+  private def takesIndices(base: MathExpr[Double]): Boolean = base match
+    case Operator(s) => s.length == 1 && isGreek(s.head)
+    case _           => true
+
+  /** The letters in `(ij)` or `{ij}`, or nothing if there is anything else between the brackets. */
+  private def bracketedLetters(str: String): String =
+    val close = if str.startsWith("(") then ")" else if str.startsWith("{") then "}" else ""
+    val letters = str.drop(1).takeWhile(_.isLetter)
+    if close.nonEmpty && str.startsWith(close, letters.length + 1) then letters else ""
+    end if
+  end bracketedLetters
+
+  /** Whether this is a command and its argument, as in `x_text(max)` or `x_bb(y)`. */
+  private def isCommand(letters: String, rest: String): Boolean =
+    rest.headOption.exists("({[".contains(_)) && symbolMap.get(letters).exists(s => !s.func && Set[TType](UNARY, BINARY, TEXTTYPE)(s.ttype))
+
+  /** Single letters, apart from Greek names and infinity. Other symbols are not recognised, so that `X_in` has the indices i and n instead of ∈. */
+  private def indices(letters: String): MathExpr[Double] =
+    def go(s: String): List[MathExpr[Double]] =
+      if s.isEmpty then Nil
+      else
+        greekNames.find(s.startsWith) match
+          case Some(name) => greek(name) :: go(s.substring(name.length))
+          case None       => Symbol(s.take(1)) :: go(s.substring(1))
+    if letters == "oo" || letters == "infty" then Operator("∞")
+    else
+      go(letters) match
+        case List(e) => e
+        case es      => ExprSeq(es)
+    end if
+  end indices
 
   // ── Grammar: S -> atom | unary(S) | binary(S)(S) | (E) | text  ──────────
 
