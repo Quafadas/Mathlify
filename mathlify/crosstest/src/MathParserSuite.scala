@@ -100,4 +100,19 @@ class MathParserSuite extends FunSuite:
     assertEquals(MathParser.parse("abs(x, y)"), Right(FunctionCall("abs", List(x, y))))
   }
 
+  // ── numbers ──────────────────────────────────────────────────────────────────
+
+  test("scientific notation") {
+    List("1e3" -> 1000.0, "1E3" -> 1000.0, "2.5e-3" -> 0.0025, "1e+2" -> 100.0).foreach { (s, v) =>
+      assertEquals(MathParser.parse(s), Right(n(v)), s)
+    }
+    assertEquals(MathParser.parse("1e3*x"), Right(Mul(n(1000), x)))
+  }
+
+  test("a number next to the constant e is still a product") {
+    assertEquals(MathParser.parse("2e"), Right(Mul(n(2), Constant("e"))))
+    assertEquals(MathParser.parse("2e - 3"), Right(Sub(Mul(n(2), Constant("e")), n(3))))
+    assertEquals(MathParser.parse("2exp(x)"), Right(Mul(n(2), FunctionCall("exp", List(x)))))
+  }
+
 end MathParserSuite

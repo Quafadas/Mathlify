@@ -246,6 +246,13 @@ val rawSymbols: List[AMSym] = List(
   AMSym("arcsec", "arcsec", "mo", UNARY, func = true),
   AMSym("arccsc", "arccsc", "mo", UNARY, func = true),
   AMSym("arccot", "arccot", "mo", UNARY, func = true),
+  // Not in AsciiMath, which would read `atan` as a times tan
+  AMSym("asin", "arcsin", "mo", UNARY, func = true),
+  AMSym("acos", "arccos", "mo", UNARY, func = true),
+  AMSym("atan", "arctan", "mo", UNARY, func = true),
+  AMSym("asinh", "arcsinh", "mo", UNARY, func = true),
+  AMSym("acosh", "arccosh", "mo", UNARY, func = true),
+  AMSym("atanh", "arctanh", "mo", UNARY, func = true),
   AMSym("Arcsin", "Arcsin", "mo", UNARY, func = true),
   AMSym("Arccos", "Arccos", "mo", UNARY, func = true),
   AMSym("Arctan", "Arctan", "mo", UNARY, func = true),

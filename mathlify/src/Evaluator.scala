@@ -1,13 +1,11 @@
 package mathlify
 
 import MathExpr.*
+import Core.{AppliedFunction, UnaryOp}
 import scala.math
 import scala.annotation.targetName
 
 object Evaluator:
-
-  /** Known single-argument math functions recognised in ExprSeq infix evaluation. */
-  private val knownFunctions: Set[String] = Set("sin", "cos", "tan", "exp", "log", "sqrt")
 
   // ── Free variable analysis ────────────────────────────────────────────────
 
@@ -110,12 +108,7 @@ object Evaluator:
       val foldedArgs = args.map(foldConstants)
       foldedArgs match
         case List(Number(a)) =>
-          name match
-            case "sin" => Number(math.sin(a))
-            case "cos" => Number(math.cos(a))
-            case "exp" => Number(math.exp(a))
-            case "log" => Number(math.log(a))
-            case _     => FunctionCall(name, foldedArgs)
+          UnaryOp.functions.get(name).flatMap(_.applyTo(a).toOption).fold(FunctionCall(name, foldedArgs))(Number(_))
         case _ => FunctionCall(name, foldedArgs)
       end match
     case Root(None, rad) =>
@@ -300,17 +293,9 @@ object Evaluator:
     case FunctionCall(name, args) =>
       args.map(a => evalImpl(a, env)) match
         case List(Numeric(a)) =>
-          name match
-            case "sin"  => Numeric(alg.sin(a))
-            case "cos"  => Numeric(alg.cos(a))
-            case "tan"  => Numeric(alg.tan(a))
-            case "exp"  => Numeric(alg.exp(a))
-            case "log"  => Numeric(alg.log(a))
-            case "sqrt" => Numeric(alg.sqrt(a))
-            case other  =>
-              MathPiecewise.applyNamed[A](other, a) match
-                case Right(v) => Numeric(v)
-                case Left(m)  => EvalError(m)
+          UnaryOp.functions.get(name).toRight(s"Unsupported function: $name").flatMap(_.applyTo[A](a)) match
+            case Right(v) => Numeric(v)
+            case Left(m)  => EvalError(m)
         case List(e: EvalError) => e
         case _                  => EvalError(s"Unsupported function call: $name")
     case Root(None, rad) =>
@@ -424,23 +409,6 @@ object Evaluator:
           parseMulRest(combined, remaining)
         case _ => (left, items)
 
-    def applyFunction(fname: String, bg: MathExpr[A]): EvalResult[A] =
-      val argResult = evalImpl(bg, env)
-      argResult match
-        case Numeric(a) =>
-          fname match
-            case "sin"  => Numeric(alg.sin(a))
-            case "cos"  => Numeric(alg.cos(a))
-            case "tan"  => Numeric(alg.tan(a))
-            case "exp"  => Numeric(alg.exp(a))
-            case "log"  => Numeric(alg.log(a))
-            case "sqrt" => Numeric(alg.sqrt(a))
-            case other  => EvalError(s"Unsupported function: $other")
-        case e: EvalError => e
-        case _            => EvalError(s"Unsupported function call: $fname")
-      end match
-    end applyFunction
-
     def parsePrimary(items: List[MathExpr[A]]): (EvalResult[A], List[MathExpr[A]]) =
       items match
         case Nil                   => (EvalError("Unexpected end of expression"), Nil)
@@ -451,12 +419,8 @@ object Evaluator:
             case e: EvalError => e
             case _            => EvalError("Cannot negate")
           (negated, remaining)
-        // Function application: Operator("sin") or Symbol("sin") followed by BracketGroup("(",")", arg)
-        case Operator(fname) :: (bg @ BracketGroup("(", ")", _)) :: rest if knownFunctions.contains(fname) =>
-          (applyFunction(fname, bg), rest)
-        case Symbol(fname) :: (bg @ BracketGroup("(", ")", _)) :: rest if knownFunctions.contains(fname) =>
-          (applyFunction(fname, bg), rest)
-        case expr :: rest => (evalImpl(expr, env), rest)
+        case AppliedFunction(name, arg, rest) => (evalImpl(FunctionCall(name, List(arg)), env), rest)
+        case expr :: rest                     => (evalImpl(expr, env), rest)
 
     val (result, remaining) = parseAdd(exprs)
     if remaining.nonEmpty then EvalError(s"Unexpected elements in ExprSeq: ${remaining.map(_.getClass.getSimpleName).mkString(", ")}")

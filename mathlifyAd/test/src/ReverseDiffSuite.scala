@@ -195,6 +195,32 @@ class ReverseDiffSuite extends FunSuite:
     assertGrad(gradExpr("floor(2.7) * x + ceil(pi)", Map("x" -> 5.0)), 14.0, Map("x" -> 2.0))
   }
 
+  // ── every function in the table ───────────────────────────────────────────
+
+  test("reverse agrees with forward for every function") {
+    Core.UnaryOp.functions.keys.foreach { name =>
+      val call = MathExpr.FunctionCall(name, List(MathExpr.Symbol("x")))
+      val env = Map("x" -> 0.7)
+      (ReverseDiff.gradient(call, env), ForwardDiff.gradient(call, env)) match
+        case (Right(r), Right(f)) =>
+          assertEqualsDouble(r.value, f.value, 1e-12, name)
+          assertEqualsDouble(r.partials("x"), f.partials("x"), 1e-12, name)
+        case (r, f) => assertEquals(r, f, name)
+      end match
+    }
+  }
+
+  test("reverse: an unknown function is an error, not NaN") {
+    val call = MathExpr.FunctionCall("foo", List(MathExpr.Symbol("x")))
+    assertEquals(ReverseDiff.gradient(call, Map("x" -> 1.0)), Left("Unsupported function: foo"))
+  }
+
+  test("floor in an unparsed sequence is still rejected by both modes") {
+    val seq = MathExpr.ExprSeq(List(MathExpr.Symbol("floor"), MathExpr.BracketGroup("(", ")", MathExpr.Symbol("x"))))
+    assert(ReverseDiff.gradient(seq, Map("x" -> 1.5)).isLeft)
+    assert(ForwardDiff.gradient(seq, Map("x" -> 1.5)).isLeft)
+  }
+
   // ── nth roots ─────────────────────────────────────────────────────────────
 
   test("reverse: cube root of x at 8") {

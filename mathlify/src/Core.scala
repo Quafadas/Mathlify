@@ -32,12 +32,57 @@ object MathIndex:
 end MathIndex
 
 object Core:
-  enum UnaryOp:
-    case Neg, Sin, Cos, Tan, Exp, Log, Sqrt
+  /** The functions of one argument. This is the only list of them: `Evaluator` and the AD modules use it too, so a new function needs one entry here and a derivative in
+    * `ReverseDiff`.
+    */
+  enum UnaryOp(val name: String):
+    case Neg extends UnaryOp("neg")
+    case Sin extends UnaryOp("sin")
+    case Cos extends UnaryOp("cos")
+    case Tan extends UnaryOp("tan")
+    case Exp extends UnaryOp("exp")
+    case Log extends UnaryOp("log")
+    case Sqrt extends UnaryOp("sqrt")
 
-    /** These need a [[MathPiecewise]] to lower. `Norm` is separate from `Abs` because they differ for vectors and tensors. */
-    case Abs, Norm, Floor, Ceil
+    // These need a MathPiecewise. Norm is separate from Abs because they differ for vectors and tensors.
+    case Abs extends UnaryOp("abs")
+    case Norm extends UnaryOp("norm")
+    case Floor extends UnaryOp("floor")
+    case Ceil extends UnaryOp("ceil")
+
+    /** Compute this function in any algebra, or explain why the algebra can't. */
+    def applyTo[A](a: A)(using alg: MathTrig[A]): Either[String, A] =
+      def piecewise(f: MathPiecewise[A] => A): Either[String, A] = alg match
+        case p: MathPiecewise[A] => Right(f(p))
+        case _                   => Left(s"$name is not supported for this type")
+      this match
+        case Neg   => Right(alg.negate(a))
+        case Sin   => Right(alg.sin(a))
+        case Cos   => Right(alg.cos(a))
+        case Tan   => Right(alg.tan(a))
+        case Exp   => Right(alg.exp(a))
+        case Log   => Right(alg.log(a))
+        case Sqrt  => Right(alg.sqrt(a))
+        case Abs   => piecewise(_.abs(a))
+        case Norm  => piecewise(_.norm(a))
+        case Floor => piecewise(_.floor(a))
+        case Ceil  => piecewise(_.ceil(a))
+      end match
+    end applyTo
   end UnaryOp
+
+  object UnaryOp:
+    /** Functions by the name used to call them. Negation is written as an operator, so it isn't one. */
+    val functions: Map[String, UnaryOp] = values.filterNot(_ == Neg).map(op => op.name -> op).toMap
+  end UnaryOp
+
+  /** Matches a known function applied to a bracketed argument at the start of an AsciiMath sequence, e.g. `sin (x) ...`, giving its name, its argument and the rest. */
+  private[mathlify] object AppliedFunction:
+    def unapply[A](items: List[MathExpr[A]]): Option[(String, MathExpr[A], List[MathExpr[A]])] = items match
+      case Operator(f) :: BracketGroup("(", ")", arg) :: rest if UnaryOp.functions.contains(f) => Some((f, arg, rest))
+      case Symbol(f) :: BracketGroup("(", ")", arg) :: rest if UnaryOp.functions.contains(f)   => Some((f, arg, rest))
+      case _                                                                                   => None
+  end AppliedFunction
 
   enum BinaryOp:
     case Add, Sub, Mul, Div, Pow
@@ -47,19 +92,6 @@ object Core:
   import UnaryOp.{Neg as NegOp, Sqrt as SqrtOp}
 
   private type Result[T] = Either[String, T]
-
-  private val functions: Map[String, UnaryOp] = Map(
-    "sin" -> UnaryOp.Sin,
-    "cos" -> UnaryOp.Cos,
-    "tan" -> UnaryOp.Tan,
-    "exp" -> UnaryOp.Exp,
-    "log" -> UnaryOp.Log,
-    "sqrt" -> UnaryOp.Sqrt,
-    "abs" -> UnaryOp.Abs,
-    "norm" -> UnaryOp.Norm,
-    "floor" -> UnaryOp.Floor,
-    "ceil" -> UnaryOp.Ceil
-  )
 
   private val constants: Map[String, Double] = Map(
     "pi" -> math.Pi,
@@ -139,7 +171,7 @@ object Core:
 
   private def call(name: String, arg: MathExpr[Double]): Result[Core] =
     for
-      op <- functions.get(name).toRight(s"Unknown function: $name")
+      op <- UnaryOp.functions.get(name).toRight(s"Unknown function: $name")
       a <- elaborate(arg)
     yield Unary(op, a)
 
@@ -181,14 +213,14 @@ object Core:
   end productOf
 
   // AsciiMath emits some operands as operators, e.g. `2 sin(x)`.
-  private def startsOperand(op: String): Boolean = functions.contains(op) || constants.contains(op)
+  private def startsOperand(op: String): Boolean = UnaryOp.functions.contains(op) || constants.contains(op)
 
   private def primary(items: Items): Result[(Core, Items)] = items match
-    case Nil                                                                         => Left("Unexpected end of expression")
-    case Operator("-") :: rest                                                       => primary(rest).map((e, more) => (Unary(NegOp, e), more))
-    case Operator(f) :: BracketGroup("(", ")", arg) :: rest if functions.contains(f) => call(f, arg).map((_, rest))
-    case Symbol(f) :: BracketGroup("(", ")", arg) :: rest if !constants.contains(f)  => call(f, arg).map((_, rest))
-    case head :: rest                                                                => elaborate(head).map((_, rest))
+    case Nil                                                                        => Left("Unexpected end of expression")
+    case Operator("-") :: rest                                                      => primary(rest).map((e, more) => (Unary(NegOp, e), more))
+    case AppliedFunction(f, arg, rest)                                              => call(f, arg).map((_, rest))
+    case Symbol(f) :: BracketGroup("(", ")", arg) :: rest if !constants.contains(f) => call(f, arg).map((_, rest))
+    case head :: rest                                                               => elaborate(head).map((_, rest))
 
   // ── Lowering ──────────────────────────────────────────────────────────────
 
@@ -209,20 +241,7 @@ object Core:
           a <- idx.index(from, at)
         yield a
       case Unary(op, arg) =>
-        go(arg).flatMap { a =>
-          op match
-            case UnaryOp.Neg   => Right(alg.negate(a))
-            case UnaryOp.Sin   => Right(alg.sin(a))
-            case UnaryOp.Cos   => Right(alg.cos(a))
-            case UnaryOp.Tan   => Right(alg.tan(a))
-            case UnaryOp.Exp   => Right(alg.exp(a))
-            case UnaryOp.Log   => Right(alg.log(a))
-            case UnaryOp.Sqrt  => Right(alg.sqrt(a))
-            case UnaryOp.Abs   => MathPiecewise.applyNamed("abs", a)
-            case UnaryOp.Norm  => MathPiecewise.applyNamed("norm", a)
-            case UnaryOp.Floor => MathPiecewise.applyNamed("floor", a)
-            case UnaryOp.Ceil  => MathPiecewise.applyNamed("ceil", a)
-        }
+        go(arg).flatMap(op.applyTo(_))
       case Binary(op, l, r) =>
         for
           a <- go(l)
