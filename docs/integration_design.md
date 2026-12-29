@@ -17,6 +17,13 @@ The library is published under the `io.github.quafadas` organisation as `mathlif
 | **AsciiMath → AST** | `AsciiMath.translate(input): Either[String, MathExpr[Double]]` | Full AsciiMath grammar: Greek letters, operators, brackets, subscripts, superscripts, fractions (`/`), roots, sums, integrals, text nodes, colour/style annotations, vectors, and matrices. |
 | **Simple math string → AST** | `MathParser.parse(input): Either[String, MathExpr[Double]]` | Lighter-weight parser using fastparse. Supports numbers, symbols, `+`, `-`, `*`, `/`, `^`, parentheses, function calls (`sin`, `cos`, `exp`, `log`, `sqrt`), `\|x\|`, `abs`, `norm`, `floor`, `ceil`, subscripts, sums, integrals. |
 
+**Difference from standard AsciiMath:** every letter after `_` is a subscript, so `X_ij` is X with the subscripts i and j, the same as `X_(ij)`. Standard AsciiMath reads it as `X_i j`.
+
+- Anything that isn't a letter ends the subscript: `x_i y_i` is a product, and `x_2y` is still `x_2` times `y`.
+- Only Greek names and infinity are recognised among the letters. `X_mu` is X with μ, while `X_in` has the subscripts i and n, not ∈. For the subscripts m and u, write `X_(m u)`.
+- For a word, write `x_text(max)`. `x_max` has the subscripts m, a and x.
+- `log`, `lim`, `sum` and other operators keep the standard reading, as does `^`.
+
 Both parsers produce the same `MathExpr[A]` AST.
 
 ### 2.2 Expression AST (`MathExpr[A]`)
