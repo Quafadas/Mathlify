@@ -13,7 +13,13 @@ enum Core:
   case Lit(value: Double)
   case Var(name: String)
 
-  /** `slope_sex`: look up `base` at the position(s) given by the variable `by`. Numeric subscripts such as `x_1` are plain variables named `x_1`. */
+  /** One element of a tensor, such as `X_ij`. Numeric subscripts such as `x_1` are plain variables named `x_1`. */
+  case Indexed(base: String, axes: List[Core.Axis])
+
+  /** `sum_i body`. Only a written sum adds anything up: a repeated index alone does not. */
+  case SumOver(axis: Core.Axis, body: Core)
+
+  /** `slope_sex` where `sex` is declared to be data: look up `base` at the position(s) given by the variable `by`. */
   case Index(base: String, by: String)
   case Unary(op: Core.UnaryOp, arg: Core)
   case Binary(op: Core.BinaryOp, lhs: Core, rhs: Core)
@@ -32,6 +38,13 @@ object MathIndex:
 end MathIndex
 
 object Core:
+  /** An index such as the `i` of `x_i`. The name is for people: two indices are the same only if the binder is too.
+    *
+    * @param binder
+    *   0 for a free index, or the number of the sum that binds it, counting from 1 in the order they are written. So both sums in `sum_i x_i * sum_i y_i` have their own `i`.
+    */
+  case class Axis(name: String, binder: Int = 0)
+
   /** The functions of one argument. This is the only list of them: `Evaluator` and the AD modules use it too, so a new function needs one entry here and a derivative in
     * `ReverseDiff`.
     */
@@ -197,21 +210,46 @@ object Core:
 
   // ── Analysis ──────────────────────────────────────────────────────────────
 
-  /** Free variables, in order of first appearance. */
+  /** Free variables, including tensors, in order of first appearance. */
   def freeVars(expr: Core): List[String] =
     def go(e: Core): List[String] = e match
-      case Lit(_)          => Nil
-      case Var(name)       => List(name)
-      case Index(base, by) => List(base, by)
-      case Unary(_, arg)   => go(arg)
-      case Binary(_, l, r) => go(l) ++ go(r)
+      case Lit(_)           => Nil
+      case Var(name)        => List(name)
+      case Indexed(base, _) => List(base)
+      case SumOver(_, body) => go(body)
+      case Index(base, by)  => List(base, by)
+      case Unary(_, arg)    => go(arg)
+      case Binary(_, l, r)  => go(l) ++ go(r)
     go(expr).distinct
   end freeVars
 
+  /** The indices that are not summed over, in order of first appearance. They are the axes of the result, so an expression without any is a scalar. */
+  def freeAxes(expr: Core): List[Axis] =
+    def go(e: Core): List[Axis] = e match
+      case Lit(_) | Var(_) | Index(_, _) => Nil
+      case Indexed(_, axes)              => axes
+      case SumOver(axis, body)           => go(body).filterNot(_ == axis)
+      case Unary(_, arg)                 => go(arg)
+      case Binary(_, l, r)               => go(l) ++ go(r)
+    go(expr).distinct
+  end freeAxes
+
   // ── Elaboration ───────────────────────────────────────────────────────────
 
-  /** Reduce a parsed expression to its computational meaning, or explain why it has none. Accepts the output of both `MathParser` and `AsciiMath`. */
-  def elaborate(expr: MathExpr[Double]): Either[String, Core] = expr match
+  /** Names that are data, so that `slope_sex` is a lookup if it contains `sex`. */
+  private case class Data(names: Set[String])
+
+  /** Reduce a parsed expression to its computational meaning, or explain why it has none. Accepts the output of both `MathParser` and `AsciiMath`, but only `AsciiMath` has sums.
+    */
+  def elaborate(expr: MathExpr[Double]): Either[String, Core] = elaborate(expr, Set.empty)
+
+  /** @param data
+    *   the variables that hold positions. A subscript with one of these names is a lookup, and any other is an index: `slope_sex` is `slope` at the positions in `sex`.
+    */
+  def elaborate(expr: MathExpr[Double], data: Set[String]): Either[String, Core] =
+    elab(expr)(using Data(data)).flatMap(bindAxes)
+
+  private def elab(expr: MathExpr[Double])(using Data): Result[Core] = expr match
     case Number(v)      => Right(Lit(v))
     case Constant(name) => constants.get(name).map(Lit(_)).toRight(s"Unknown constant: $name")
     case Symbol("")     => Left("Empty expression")
@@ -225,56 +263,127 @@ object Core:
     case Fraction(n, d)     => binary(DivOp, n, d)
     case Pow(b, e)          => binary(PowOp, b, e)
     case Superscript(b, e)  => binary(PowOp, b, e)
-    case Neg(e)             => elaborate(e).map(Unary(NegOp, _))
-    case Root(None, rad)    => elaborate(rad).map(Unary(SqrtOp, _))
+    case Neg(e)             => elab(e).map(Unary(NegOp, _))
+    case Root(None, rad)    => elab(rad).map(Unary(SqrtOp, _))
     case Root(Some(d), rad) =>
       for
-        r <- elaborate(rad)
-        n <- elaborate(d)
+        r <- elab(rad)
+        n <- elab(d)
       yield Binary(PowOp, r, Binary(DivOp, Lit(1.0), n))
 
     case FunctionCall(name, List(arg)) => call(name, arg)
     case BinaryCall(op, l, r)          => binary(op, l, r)
     case FunctionCall(name, args)      => Left(badCall(name, args.size))
 
-    case Subscript(base, sub)   => subscript(base, sub)
-    case SubSup(base, sub, sup) =>
+    case Subscript(base, sub)    => subscript(base, sub)
+    case Under(Operator("∑"), _) => Left("There is nothing after the sum. Put brackets around the sum and what it adds up")
+    case SubSup(base, sub, sup)  =>
       for
         b <- subscript(base, sub)
-        e <- elaborate(sup)
+        e <- elab(sup)
       yield Binary(PowOp, b, e)
 
-    case Factorial(arg)               => elaborate(arg).map(a => Unary(UnaryOp.Gamma, Binary(AddOp, a, Lit(1.0))))
+    case Factorial(arg)               => elab(arg).map(a => Unary(UnaryOp.Gamma, Binary(AddOp, a, Lit(1.0))))
     case ExprSeq(items)               => elaborateSeq(items)
-    case Group(e)                     => elaborate(e)
+    case Group(e)                     => elab(e)
     case BracketGroup(open, close, e) =>
-      if grouping((open, close)) then elaborate(e)
+      if grouping((open, close)) then elab(e)
       else delimiterFunction(open, close).toRight(s"Unsupported brackets: $open $close").flatMap(call(_, e))
-    case Style(_, e) => elaborate(e)
-    case Color(_, e) => elaborate(e)
+    case Style(_, e) => elab(e)
+    case Color(_, e) => elab(e)
 
     case Operator(s) => Left(s"Unexpected operator: $s")
     case other       => Left(s"${other.getClass.getSimpleName} has no computational meaning here")
 
-  private def binary(op: BinaryOp, l: MathExpr[Double], r: MathExpr[Double]): Result[Core] =
+  private def binary(op: BinaryOp, l: MathExpr[Double], r: MathExpr[Double])(using Data): Result[Core] =
     for
-      a <- elaborate(l)
-      b <- elaborate(r)
+      a <- elab(l)
+      b <- elab(r)
     yield Binary(op, a, b)
 
-  private def call(name: String, arg: MathExpr[Double]): Result[Core] =
+  private def call(name: String, arg: MathExpr[Double])(using Data): Result[Core] =
     UnaryOp.reciprocals.get(name) match
       case Some(other) => call(other, arg).map(Binary(DivOp, Lit(1.0), _))
       case None        =>
         for
           op <- UnaryOp.functions.get(name).toRight(badCall(name, 1))
-          a <- elaborate(arg)
+          a <- elab(arg)
         yield Unary(op, a)
 
-  private def subscript(base: MathExpr[Double], sub: MathExpr[Double]): Result[Core] = (base, sub) match
-    case (Symbol(b), Number(n)) if n.isWhole => Right(Var(s"${b}_${n.toLong}"))
-    case (Symbol(b), Symbol(s))              => Right(Index(b, s))
-    case _                                   => Left("Only a variable can be subscripted, and only by a whole number or another variable")
+  private def subscript(base: MathExpr[Double], sub: MathExpr[Double])(using data: Data): Result[Core] = (base, sub) match
+    case (Style(_, b), _)                          => subscript(b, sub)
+    case (Color(_, b), _)                          => subscript(b, sub)
+    case (Constant(b), _)                          => subscript(Symbol(b), sub) // MathParser's e
+    case (Operator("∑"), _)                        => Left("A sum has no limits here, as in sum_i x_i. It runs over the whole of the index")
+    case (Symbol("sum"), _)                        => Left("Sums can only be written in AsciiMath")
+    case (Symbol(b), Number(n)) if n.isWhole       => Right(Var(s"${b}_${n.toLong}"))
+    case (Symbol(b), TextNode(t)) if data.names(t) => Right(Index(b, t))
+    case (Symbol(b), TextNode(t))                  => Right(Var(s"${b}_$t"))
+    case (Symbol(b), Symbol(s)) if data.names(s)   => Right(Index(b, s))
+    case (Symbol(b), _)                            =>
+      axisNames(sub).toRight(badSubscript).flatMap { names =>
+        if data.names(names.mkString) then Right(Index(b, names.mkString))
+        else
+          names.find(data.names) match
+            case Some(name) => Left(s"$name is data, and a lookup can't be combined with other subscripts")
+            case None       => Right(Indexed(b, names.map(Axis(_))))
+      }
+    case _ => Left(badSubscript)
+
+  private val badSubscript = "Only a variable can be subscripted, and only by a whole number or by indices"
+
+  /** The names in `ij`, `(i j)` or `(i, j)`, or None if there is anything else there. */
+  private def axisNames(sub: MathExpr[Double]): Option[List[String]] = sub match
+    case Symbol(s) if s.nonEmpty && s.forall(_.isLetter) => Some(AsciiMath.indexNames(s)) // MathParser reads `ij` as one name
+    case Constant(s)                                     => Some(AsciiMath.indexNames(s))
+    case Operator(s) if s.length == 1 && s.head.isLetter => Some(List(s)) // Greek capitals
+    case Group(e)                                        => axisNames(e)
+    case Mul(l, r)                                       => axisNames(l).zip(axisNames(r)).map(_ ++ _) // MathParser's `(i j)`
+    case ExprSeq(items)                                  =>
+      items.filterNot(_ == Operator(",")).foldLeft(Option(List.empty[String]))((acc, e) => acc.zip(axisNames(e)).map(_ ++ _)).filter(_.nonEmpty)
+    case _ => None
+
+  /** Give each sum its own axis, and reject indices that are used inconsistently. */
+  private def bindAxes(expr: Core): Result[Core] =
+    var sums = 0
+    def go(e: Core, scope: Map[String, Axis]): Result[Core] = e match
+      case Indexed(base, axes)          => Right(Indexed(base, axes.map(a => scope.getOrElse(a.name, a))))
+      case SumOver(Axis(name, _), body) =>
+        if scope.contains(name) then Left(s"$name is already being summed over")
+        else
+          sums += 1
+          val axis = Axis(name, sums)
+          go(body, scope.updated(name, axis)).map(SumOver(axis, _))
+      case Unary(op, arg)   => go(arg, scope).map(Unary(op, _))
+      case Binary(op, l, r) =>
+        for
+          a <- go(l, scope)
+          b <- go(r, scope)
+        yield Binary(op, a, b)
+      case Lit(_) | Var(_) | Index(_, _) => Right(e)
+
+    def nodes(e: Core): List[Core] = e :: (e match
+      case SumOver(_, body) => nodes(body)
+      case Unary(_, arg)    => nodes(arg)
+      case Binary(_, l, r)  => nodes(l) ++ nodes(r)
+      case _                => Nil)
+
+    go(expr, Map.empty).flatMap { bound =>
+      val all = nodes(bound)
+      val free = freeAxes(bound).map(_.name)
+      val summed = all.collect { case SumOver(axis, _) => axis.name }
+      val scalars = all.collect { case Var(name) => name }
+      val ranks = (scalars.map(_ -> 0) ++ all.collect { case Indexed(base, axes) => base -> axes.size }).distinct
+      val bothWays = free.find(summed.contains).map(i => s"$i is summed over, but also used outside that sum. Use another letter for one of them")
+      val asNumber = scalars.find((free ++ summed).contains).map(i => s"$i is an index here, so it can't also be a variable")
+      val rank = ranks.groupMap(_._1)(_._2).toList.sortBy(_._1).collectFirst { case (name, a :: b :: _) =>
+        s"$name has ${plural(a, "index", "indices")} in one place and ${plural(b, "index", "indices")} in another"
+      }
+      bothWays.orElse(asNumber).orElse(rank).toLeft(bound)
+    }
+  end bindAxes
+
+  private[mathlify] def plural(n: Int, one: String, many: String): String = s"$n ${if n == 1 then one else many}"
 
   // ── Infix sequences ───────────────────────────────────────────────────────
   // AsciiMath leaves `a + b c` as a flat ExprSeq, so precedence is resolved here.
@@ -283,14 +392,14 @@ object Core:
 
   private def isTimes(op: String): Boolean = op == "⋅" || op == "×" || op == "*"
 
-  private def elaborateSeq(items: Items): Result[Core] =
+  private def elaborateSeq(items: Items)(using Data): Result[Core] =
     sumOf(items).flatMap {
       case (e, Nil)              => Right(e)
       case (_, Operator(s) :: _) => Left(s"Unexpected operator: $s")
       case (_, rest)             => Left(s"Unexpected trailing elements: ${rest.size}")
     }
 
-  private def sumOf(items: Items): Result[(Core, Items)] =
+  private def sumOf(items: Items)(using Data): Result[(Core, Items)] =
     def loop(acc: Core, rest: Items): Result[(Core, Items)] = rest match
       case Operator("+") :: tail => productOf(tail).flatMap((r, more) => loop(Binary(AddOp, acc, r), more))
       case Operator("-") :: tail => productOf(tail).flatMap((r, more) => loop(Binary(SubOp, acc, r), more))
@@ -298,11 +407,11 @@ object Core:
     productOf(items).flatMap(loop(_, _))
   end sumOf
 
-  private def productOf(items: Items): Result[(Core, Items)] =
+  private def productOf(items: Items)(using Data): Result[(Core, Items)] =
     def loop(acc: Core, rest: Items): Result[(Core, Items)] = rest match
       case Operator(s) :: tail if isTimes(s)     => primary(tail).flatMap((r, more) => loop(Binary(MulOp, acc, r), more))
       case Operator("/") :: tail                 => primary(tail).flatMap((r, more) => loop(Binary(DivOp, acc, r), more))
-      case AppliedFunction(e, tail)              => elaborate(e).flatMap(r => loop(Binary(MulOp, acc, r), tail))
+      case AppliedFunction(e, tail)              => elab(e).flatMap(r => loop(Binary(MulOp, acc, r), tail))
       case Operator("mod") :: tail               => primary(tail).flatMap((r, more) => loop(Binary(BinaryOp.Mod, acc, r), more))
       case Operator(s) :: _ if !startsOperand(s) => Right((acc, rest))
       case Nil                                   => Right((acc, rest))
@@ -313,16 +422,24 @@ object Core:
   // AsciiMath emits some operands as operators, e.g. `2 sin(x)`.
   private def startsOperand(op: String): Boolean = UnaryOp.isFunction(op) || constants.contains(op)
 
-  private def primary(items: Items): Result[(Core, Items)] = items match
-    case Nil                                                                        => Left("Unexpected end of expression")
+  private def primary(items: Items)(using Data): Result[(Core, Items)] = items match
+    case Nil => Left("Unexpected end of expression")
+    // The sum covers the product that follows it, up to the next + or -
+    case Under(Operator("∑"), over) :: rest if rest.nonEmpty =>
+      for
+        names <- axisNames(over).toRight("A sum has the indices it runs over below it, as in sum_i x_i")
+        (body, more) <- productOf(rest)
+      yield (names.foldRight(body)((name, e) => SumOver(Axis(name), e)), more)
     case Operator("-") :: rest                                                      => primary(rest).map((e, more) => (Unary(NegOp, e), more))
-    case AppliedFunction(e, rest)                                                   => elaborate(e).map((_, rest))
+    case AppliedFunction(e, rest)                                                   => elab(e).map((_, rest))
     case Symbol(f) :: BracketGroup("(", ")", arg) :: rest if !constants.contains(f) => call(f, arg).map((_, rest))
-    case head :: rest                                                               => elaborate(head).map((_, rest))
+    case head :: rest                                                               => elab(head).map((_, rest))
 
   // ── Lowering ──────────────────────────────────────────────────────────────
 
   /** Interpret `expr` in any algebra: numbers, dual numbers, tensors, or a code generator.
+    *
+    * Every variable is one value of type `A`, so expressions with indices need [[TensorEvaluator]] instead.
     *
     * Division by zero is left to the algebra, unlike [[Evaluator.eval]], because comparing with zero is not meaningful for tensors or generated code.
     */
@@ -330,9 +447,11 @@ object Core:
     def lookup(name: String): Result[A] = env.get(name).toRight(s"Unbound variable: $name")
 
     def go(e: Core): Result[A] = e match
-      case Lit(v)          => Right(alg.fromDouble(v))
-      case Var(name)       => lookup(name)
-      case Index(base, by) =>
+      case Lit(v)           => Right(alg.fromDouble(v))
+      case Var(name)        => lookup(name)
+      case Indexed(base, _) => Left(s"$base has indices, which need TensorEvaluator")
+      case SumOver(axis, _) => Left(s"The sum over ${axis.name} needs TensorEvaluator")
+      case Index(base, by)  =>
         for
           from <- lookup(base)
           at <- lookup(by)

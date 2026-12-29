@@ -8,6 +8,7 @@ class CoreSuite extends FunSuite:
 
   private def parsed(input: String): Either[String, Core] = MathParser.parse(input).flatMap(elaborate)
   private def ascii(input: String): Either[String, Core] = AsciiMath.translate(input).flatMap(elaborate)
+  private def withSex(input: String): Either[String, Core] = MathParser.parse(input).flatMap(elaborate(_, Set("sex")))
 
   private def assertClose(actual: Either[String, Double], expected: Double): Unit = actual match
     case Right(v) => assertEqualsDouble(v, expected, 1e-12)
@@ -58,9 +59,86 @@ class CoreSuite extends FunSuite:
     assertEquals(elaborate(MathExpr.Color("red", MathExpr.Style("bold", MathExpr.Symbol("x")))), Right(x))
   }
 
-  test("numeric subscript is a variable, symbolic subscript is an index") {
+  test("numbers and text in a subscript are part of the name") {
     assertEquals(parsed("x_1"), Right(Var("x_1")))
-    assertEquals(parsed("slope_sex * h"), Right(Binary(Mul, Index("slope", "sex"), Var("h"))))
+    assertEquals(ascii("x_text(max)"), Right(Var("x_max")))
+  }
+
+  test("a subscript is a lookup only if it is declared to be data") {
+    val lookup = Right(Binary(Mul, Index("slope", "sex"), Var("h")))
+    assertEquals(withSex("slope_sex * h"), lookup)
+    assertEquals(AsciiMath.translate("m_text(sex)").flatMap(elaborate(_, Set("sex"))), Right(Index("m", "sex")))
+    assertEquals(AsciiMath.translate("m_sex").flatMap(elaborate(_, Set("sex"))), Right(Index("m", "sex")))
+    assertEquals(ascii("m_s"), Right(Indexed("m", List(Axis("s")))))
+    assertEquals(AsciiMath.translate("m_ij").flatMap(elaborate(_, Set("i"))), Left("i is data, and a lookup can't be combined with other subscripts"))
+  }
+
+  // ── indices and sums ─────────────────────────────────────────────────────────
+
+  private def at(base: String, axes: Axis*): Core = Indexed(base, axes.toList)
+  private val (i, j) = (Axis("i"), Axis("j"))
+
+  test("subscripts are indices, in both parsers") {
+    List("X_ij", "X_(ij)", "X_(i j)").foreach { s =>
+      assertEquals(ascii(s), Right(at("X", i, j)), s)
+      assertEquals(parsed(s), Right(at("X", i, j)), s)
+    }
+    assertEquals(ascii("X_(i,j)"), Right(at("X", i, j)))
+    assertEquals(ascii("X_mu"), Right(at("X", Axis("μ"))))
+    assertEquals(parsed("X_mu"), ascii("X_mu"))
+    assertEquals(ascii("e_i"), Right(at("e", i)))
+    assertEquals(parsed("e_i"), ascii("e_i"))
+    assertEquals(ascii("bb(X)_ij^2"), Right(Binary(Pow, at("X", i, j), Lit(2))))
+  }
+
+  test("a sum covers the product after it, up to the next + or -") {
+    val i1 = Axis("i", 1)
+    val sum = SumOver(i1, Binary(Mul, at("x", i1), at("y", i1)))
+    assertEquals(ascii("sum_i x_i y_i"), Right(sum))
+    assertEquals(ascii("sum_i x_i y_i + b"), Right(Binary(Add, sum, Var("b"))))
+    assertEquals(ascii("2 sum_i x_i y_i"), Right(Binary(Mul, Lit(2), sum)))
+    assertEquals(ascii("-sum_i x_i y_i"), Right(Unary(UnaryOp.Neg, sum)))
+    assertEquals(ascii("b - sum_i x_i y_i"), Right(Binary(Sub, Var("b"), sum)))
+    assertEquals(ascii("sum_i (x_i + b)"), Right(SumOver(i1, Binary(Add, at("x", i1), Var("b")))))
+  }
+
+  test("each sum has its own index") {
+    val (i1, i2) = (Axis("i", 1), Axis("i", 2))
+    assertEquals(ascii("(sum_i x_i) (sum_i y_i)"), Right(Binary(Mul, SumOver(i1, at("x", i1)), SumOver(i2, at("y", i2)))))
+    val (a, b) = (Axis("i", 1), Axis("n", 2))
+    val double = Right(SumOver(a, SumOver(b, at("X", a, b))))
+    List("sum_(in) X_in", "sum_i sum_n X_in", "sum_(i,n) X_in").foreach(s => assertEquals(ascii(s), double, s))
+  }
+
+  test("free indices are in order of appearance") {
+    def free(s: String) = ascii(s).map(freeAxes(_).map(_.name))
+    assertEquals(free("sum_j A_ij x_j"), Right(List("i")))
+    assertEquals(free("A_ij x_j"), Right(List("i", "j")))
+    assertEquals(free("x_j A_ij"), Right(List("j", "i")))
+    assertEquals(free("sum_i x_i^2"), Right(Nil))
+    assertEquals(ascii("sum_j A_ij x_j + b").map(freeVars), Right(List("A", "x", "b")))
+  }
+
+  test("indices that are used inconsistently are rejected") {
+    List(
+      "sum_i x_i + y_i" -> "i is summed over, but also used outside that sum. Use another letter for one of them",
+      "sum_i sum_i x_i" -> "i is already being summed over",
+      "sum_(ii) X_ii" -> "i is already being summed over",
+      "X_ij + X_i" -> "X has 2 indices in one place and 1 index in another",
+      "X + X_i" -> "X has 0 indices in one place and 1 index in another",
+      "sum_i i x_i" -> "i is an index here, so it can't also be a variable",
+      "x_(i+1)" -> "Only a variable can be subscripted, and only by a whole number or by indices"
+    ).foreach((s, message) => assertEquals(ascii(s), Left(message), s))
+  }
+
+  test("sums that can't be understood are rejected") {
+    List("sum_i", "1/sum_i x_i", "sum_(i=1)^3 x_i", "sum_(i=1) x_i", "sum x_i").foreach(s => assert(ascii(s).isLeft, s"$s: ${ascii(s)}"))
+    assertEquals(parsed("sum_i x_i"), Left("Sums can only be written in AsciiMath"))
+  }
+
+  test("lower explains that it doesn't do indices") {
+    assertEquals(ascii("x_i").flatMap(lower(_, Map("x" -> 1.0))), Left("x has indices, which need TensorEvaluator"))
+    assertEquals(ascii("sum_i x_i").flatMap(lower(_, Map("x" -> 1.0))), Left("The sum over i needs TensorEvaluator"))
   }
 
   test("AsciiMath subscript with a power") {
@@ -121,7 +199,7 @@ class CoreSuite extends FunSuite:
   // ── analysis ─────────────────────────────────────────────────────────────────
 
   test("free variables are in order of appearance") {
-    assertEquals(parsed("slope_sex * h + a - h + pi").map(freeVars), Right(List("slope", "sex", "h", "a")))
+    assertEquals(withSex("slope_sex * h + a - h + pi").map(freeVars), Right(List("slope", "sex", "h", "a")))
   }
 
   // ── lowering ─────────────────────────────────────────────────────────────────
@@ -167,7 +245,7 @@ class CoreSuite extends FunSuite:
   test("lower to vectors, with an index lookup") {
     import CoreSuite.{Vec, given}
     val env = Map("slope" -> Vec(0.5, 0.25), "sex" -> Vec(1, 0, 1), "h" -> Vec(160, 150, 100))
-    assertEquals(parsed("slope_sex * h + 1").flatMap(lower(_, env)), Right(Vec(41, 76, 26)))
+    assertEquals(withSex("slope_sex * h + 1").flatMap(lower(_, env)), Right(Vec(41, 76, 26)))
   }
 
   test("lower to generated code") {

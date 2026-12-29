@@ -22,7 +22,7 @@ The library is published under the `io.github.quafadas` organisation as `mathlif
 - Anything that isn't a letter ends the subscript: `x_i y_i` is a product, and `x_2y` is still `x_2` times `y`.
 - Only Greek names and infinity are recognised among the letters. `X_mu` is X with μ, while `X_in` has the subscripts i and n, not ∈. For the subscripts m and u, write `X_(m u)`.
 - For a word, write `x_text(max)`. `x_max` has the subscripts m, a and x.
-- `log`, `lim`, `sum` and other operators keep the standard reading, as does `^`.
+- `log`, `lim`, `sum` and other operators keep the standard reading, as does `^`. The only exception is `sum_(in)`, which is over i and n.
 
 Both parsers produce the same `MathExpr[A]` AST.
 
@@ -74,8 +74,30 @@ sealed trait EvalResult[+A]
 | Capability | Entry Point | Details |
 |---|---|---|
 | **Elaborate** | `Core.elaborate(expr): Either[String, Core]` | Drops grouping and styling, resolves AsciiMath infix sequences, and rejects anything without a computational meaning. |
-| **Lower** | `Core.lower[A](expr, env)(using MathTrig[A], MathIndex[A])` | Interprets a `Core` in any algebra. `MathIndex` is only needed for symbolic subscripts such as `slope_sex`. |
+| **Lower** | `Core.lower[A](expr, env)(using MathTrig[A], MathIndex[A])` | Interprets a `Core` in any algebra. `MathIndex` is only needed for lookups such as `slope_sex`. Does not support indices. |
 | **Free variables** | `Core.freeVars(expr): List[String]` | In order of first appearance. |
+| **Free indices** | `Core.freeAxes(expr): List[Axis]` | The indices that are not summed over, in order of first appearance. They are the axes of the result. |
+| **Evaluate with indices** | `TensorEvaluator.eval[A](expr, env, sizes, order)(using MathTrig[A])` | Computes an expression with indices for tensors with any type of element. A slow but simple reference. |
+
+#### Indices and sums
+
+The number of subscripts says what a variable is: `x` is a scalar, `x_i` a vector and `X_ij` a matrix.
+
+| Written in AsciiMath | Meaning |
+|---|---|
+| `sum_j A_ij x_j + b_i` | matrix times vector, plus a vector |
+| `sum_j A_ij B_jk` | matrix product |
+| `A_ij B_ij` | elementwise product |
+| `x_i y_j` | outer product |
+| `A_ji` | transpose |
+| `sum_i (y_i - a x_i)^2` | sum of squares |
+
+- **Only a written `sum` adds anything up.** Unlike Einstein's convention, a repeated index alone does not: `A_ij x_j` is a matrix.
+- **A sum covers the product that follows it,** up to the next `+` or `-`. `sum_(ij)` sums over both i and j. Sums have no limits: they run over the whole index.
+- **Axes line up by name, never by size.** `A_ij + b_i` adds `b_i` to every element of row i, and nothing is stretched because its size is 1.
+- **Each sum has its own index.** A letter can be used by several separate sums, but not both in a sum and outside it: `sum_i x_i + y_i` is an error.
+- **Sizes are checked** once there are values. An index that no tensor has, like the j of `sum_(ij) x_i^2`, needs its size to be given.
+- **Lookups are declared.** `Core.elaborate(expr, Set("sex"))` makes `slope_sex` the elements of `slope` at the positions in `sex`. Otherwise its subscripts are the indices s, e and x. `TensorEvaluator` does not support lookups yet.
 
 ### 2.4 Type Class Algebra
 
@@ -160,9 +182,9 @@ An upstream library should depend on one of:
 ### 5.3 What Mathlify Does NOT Do
 
 - **Symbolic algebra**: No simplification rules, equation solving, or CAS features beyond constant folding.
-- **Matrices as first-class evaluables**: `Matrix` and `MathVector` are AST nodes for display; `Evaluator.eval` on them returns an error. Matrix computation is expected to happen via vecxt or similar.
+- **Matrices as first-class evaluables**: `Matrix` and `MathVector` are AST nodes for display; `Evaluator.eval` on them returns an error. `TensorEvaluator` computes with matrices that are variables, written with indices.
 - **LaTeX parsing/output**: Input is AsciiMath or the simpler math syntax. Output is MathML, not LaTeX.
-- **Implicit broadcasting / tensor ops**: By design (see vecxt philosophy).
+- **Implicit summation, or broadcasting by size**: By design. Sums are written, and axes line up by name.
 - **Multi-statement / assignment**: The expression language is single-expression. No variable assignment, sequencing, or imperative constructs.
 - **Error recovery in parsing**: Both parsers fail-fast. No partial parse results.
 
