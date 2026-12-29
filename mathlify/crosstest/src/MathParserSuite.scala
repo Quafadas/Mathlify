@@ -61,4 +61,43 @@ class MathParserSuite extends FunSuite:
     assertEquals(MathParser.parse("x^2y"), Right(Mul(Pow(x, n(2)), y)))
   }
 
+  // ── abs, norm, floor and ceil ────────────────────────────────────────────────
+
+  private def abs(e: MathExpr[Double]) = BracketGroup("∣", "∣", e)
+
+  test("abs, norm, floor and ceil give the same AST as AsciiMath") {
+    List("|x|", "abs(x)", "norm(x)", "floor(x)", "ceil(x)").foreach { s =>
+      assert(MathParser.parse(s).isRight, s)
+      assertEquals(MathParser.parse(s), AsciiMath.translate(s), s)
+    }
+  }
+
+  test("bars nest where an operand is expected") {
+    assertEquals(MathParser.parse("||x| - 1|"), Right(abs(Sub(abs(x), n(1)))))
+    assertEquals(MathParser.parse("|x + |y||"), Right(abs(Add(x, abs(y)))))
+  }
+
+  test("bars after an operand close, or multiply if none are open") {
+    assertEquals(MathParser.parse("2|x|"), Right(Mul(n(2), abs(x))))
+    assertEquals(MathParser.parse("|x||y|"), Right(Mul(abs(x), abs(y))))
+    assertEquals(MathParser.parse("|x| y |x|"), Right(Mul(Mul(abs(x), y), abs(x))))
+    assertEquals(MathParser.parse("|x|-1"), Right(Sub(abs(x), n(1))))
+    assertEquals(MathParser.parse("|2(y|x|)|"), Right(abs(Mul(n(2), Group(Mul(y, abs(x)))))))
+  }
+
+  test("bars with powers and negation") {
+    assertEquals(MathParser.parse("-|x|^2"), Right(Neg(Pow(abs(x), n(2)))))
+    assertEquals(MathParser.parse("x^|y|"), Right(Pow(x, abs(y))))
+    assertEquals(MathParser.parse("|-x|"), Right(abs(Neg(x))))
+  }
+
+  test("unbalanced or empty bars are errors") {
+    List("|x", "x|", "||", "|x|y|").foreach(s => assert(MathParser.parse(s).isLeft, s))
+  }
+
+  test("abs etc. are still ordinary names without a single argument") {
+    assertEquals(MathParser.parse("floor"), Right(Symbol("floor")))
+    assertEquals(MathParser.parse("abs(x, y)"), Right(FunctionCall("abs", List(x, y))))
+  }
+
 end MathParserSuite

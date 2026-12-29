@@ -38,13 +38,20 @@ object MathParser:
   def sqrtExpr(using P[Any]): P[MathExpr[Double]] =
     P("sqrt" ~ "(" ~ expr ~ ")").map(arg => Root(None, arg))
 
-  def sumExpr(using P[Any]): P[MathExpr[Double]] =
-    P("sum_" ~ sumIndexBound ~ "^" ~ braceOrAtom ~ expr).map { case (idx, lo, hi, body) =>
+  // `|` both opens and closes an absolute value. Where an operand is expected it always opens, so `||x| - 1|` nests.
+  // After an operand it closes the enclosing bars if there are any (`inBars`), and otherwise starts an implicit
+  // multiplication, as in `2|x|`. Hence `|x| y |z|` is `|x| * y * |z|`, as in AsciiMath.
+
+  def absExpr(using P[Any]): P[MathExpr[Double]] =
+    P("|" ~ exprIn(inBars = true) ~ "|").map(BracketGroup("∣", "∣", _))
+
+  def sumExpr(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P("sum_" ~ sumIndexBound ~ "^" ~ braceOrAtom ~ exprIn(inBars)).map { case (idx, lo, hi, body) =>
       Sum(idx, lo, hi, body)
     }
 
-  def integralExpr(using P[Any]): P[MathExpr[Double]] =
-    P("int_" ~ braceOrAtom ~ "^" ~ braceOrAtom ~ expr).map { case (lo, hi, body) =>
+  def integralExpr(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P("int_" ~ braceOrAtom ~ "^" ~ braceOrAtom ~ exprIn(inBars)).map { case (lo, hi, body) =>
       Integral(Symbol("x"), lo, hi, body)
     }
 
@@ -53,17 +60,20 @@ object MathParser:
 
   def funcCallOrSymbol(using P[Any]): P[MathExpr[Double]] =
     P(identifier ~ ("(" ~ args ~ ")").?).map {
+      case (name, Some(List(arg))) if delimitedFunctions.contains(name) =>
+        val (open, close) = delimitedFunctions(name)
+        BracketGroup(open, close, arg)
       case (name, Some(argList)) => FunctionCall(name, argList)
       case (name, None)          =>
         if knownConstants.contains(name) then Constant(name)
         else Symbol(name)
     }
 
-  def atom(using P[Any]): P[MathExpr[Double]] =
-    P(number | sqrtExpr | sumExpr | integralExpr | parenExpr | funcCallOrSymbol)
+  def atom(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P(number | sqrtExpr | sumExpr(inBars) | integralExpr(inBars) | parenExpr | absExpr | funcCallOrSymbol)
 
-  def postfix(using P[Any]): P[MathExpr[Double]] =
-    P(atom ~ ("_" ~ atom).?).map {
+  def postfix(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P(atom(inBars) ~ ("_" ~ atom(inBars)).?).map {
       case (base, Some(sub)) => Subscript(base, sub)
       case (base, None)      => base
     }
@@ -71,23 +81,26 @@ object MathParser:
   /** Exponentiation binds tighter than unary minus, so `-x^2` is `-(x^2)`. The exponent is itself a `negExpr`, which allows `x^-1` and makes `^` right-associative: `2^3^2` is
     * `2^(3^2)`.
     */
-  def powExpr(using P[Any]): P[MathExpr[Double]] =
-    P(postfix ~ ("^" ~ negExpr).?).map {
+  def powExpr(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P(postfix(inBars) ~ ("^" ~ negExpr(inBars)).?).map {
       case (base, Some(exp)) => Pow(base, exp)
       case (base, None)      => base
     }
 
-  def negExpr(using P[Any]): P[MathExpr[Double]] =
-    P(("-" ~/ negExpr).map(Neg(_)) | powExpr)
+  def negExpr(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P(("-" ~/ negExpr(inBars)).map(Neg(_)) | powExpr(inBars))
 
-  def mulOp(using P[Any]): P[(String, MathExpr[Double])] =
+  private def implicitOperandStart(inBars: Boolean)(using P[Any]): P[Unit] =
+    if inBars then P(CharIn("a-zA-Z(")) else P(CharIn("a-zA-Z(|"))
+
+  def mulOp(inBars: Boolean)(using P[Any]): P[(String, MathExpr[Double])] =
     P(
-      ("*" | "/").! ~ negExpr |
-        (&(CharIn("a-zA-Z(")) ~ powExpr).map("*" -> _)
+      ("*" | "/").! ~ negExpr(inBars) |
+        (&(implicitOperandStart(inBars)) ~ powExpr(inBars)).map("*" -> _)
     )
 
-  def mulExpr(using P[Any]): P[MathExpr[Double]] =
-    P(negExpr ~ mulOp.rep).map { case (head, ops) =>
+  def mulExpr(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P(negExpr(inBars) ~ mulOp(inBars).rep).map { case (head, ops) =>
       ops.foldLeft(head) {
         case (acc, ("*", rhs)) => Mul(acc, rhs)
         case (acc, ("/", rhs)) => Div(acc, rhs)
@@ -95,8 +108,8 @@ object MathParser:
       }
     }
 
-  def addExpr(using P[Any]): P[MathExpr[Double]] =
-    P(mulExpr ~ (("+" | "-").! ~ mulExpr).rep).map { case (head, ops) =>
+  def addExpr(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
+    P(mulExpr(inBars) ~ (("+" | "-").! ~ mulExpr(inBars)).rep).map { case (head, ops) =>
       ops.foldLeft(head) {
         case (acc, ("+", rhs)) => Add(acc, rhs)
         case (acc, ("-", rhs)) => Sub(acc, rhs)
@@ -104,7 +117,9 @@ object MathParser:
       }
     }
 
-  def expr(using P[Any]): P[MathExpr[Double]] = P(addExpr)
+  private def exprIn(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] = P(addExpr(inBars))
+
+  def expr(using P[Any]): P[MathExpr[Double]] = P(exprIn(inBars = false))
 
   def parse(input: String): Either[String, MathExpr[Double]] =
     fastparse.parse(input.trim, { implicit p: P[Any] => expr ~ End }) match

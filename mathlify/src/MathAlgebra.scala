@@ -34,8 +34,34 @@ trait MathTrig[A] extends MathPow[A]:
   def sqrt(a: A): A
 end MathTrig
 
+/** Adds absolute value, norm, floor and ceiling.
+  *
+  * Optional: with a plain [[MathTrig]], expressions using these operations are reported as unsupported.
+  */
+trait MathPiecewise[A] extends MathTrig[A]:
+  def abs(a: A): A
+  def floor(a: A): A
+  def ceil(a: A): A
+
+  /** For a scalar this is the absolute value. Override it for vectors and tensors. */
+  def norm(a: A): A = abs(a)
+end MathPiecewise
+
+object MathPiecewise:
+  /** Apply `abs`, `norm`, `floor` or `ceil` by name, if `alg` supports them. */
+  private[mathlify] def applyNamed[A](name: String, a: A)(using alg: MathTrig[A]): Either[String, A] = alg match
+    case p: MathPiecewise[A] =>
+      name match
+        case "abs"   => Right(p.abs(a))
+        case "norm"  => Right(p.norm(a))
+        case "floor" => Right(p.floor(a))
+        case "ceil"  => Right(p.ceil(a))
+        case other   => Left(s"Unsupported function: $other")
+    case _ => Left(s"$name is not supported for this type")
+end MathPiecewise
+
 object MathTrig:
-  given MathTrig[Double] with
+  given MathPiecewise[Double] with
     val zero = 0.0
     val one = 1.0
     def fromLong(n: Long) = n.toDouble
@@ -52,6 +78,9 @@ object MathTrig:
     def exp(a: Double) = scala.math.exp(a)
     def log(a: Double) = scala.math.log(a)
     def sqrt(a: Double) = scala.math.sqrt(a)
+    def abs(a: Double) = scala.math.abs(a)
+    def floor(a: Double) = scala.math.floor(a)
+    def ceil(a: Double) = scala.math.ceil(a)
   end given
 end MathTrig
 
