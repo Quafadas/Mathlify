@@ -19,7 +19,7 @@ object ForwardDiff:
   case class DiffResult(value: Double, partials: Map[String, Double])
 
   /** Create a MathTrig[Jet[Double]] for a specific number of infinitesimal dimensions. */
-  private def makeMathTrig(n: Int): MathPiecewise[Jet[Double]] & MathInverseTrig[Jet[Double]] & MathGamma[Jet[Double]] =
+  private[mathlify] def makeMathTrig(n: Int): MathPiecewise[Jet[Double]] & MathInverseTrig[Jet[Double]] & MathGamma[Jet[Double]] =
     given JetDim = JetDim(n)
     new MathPiecewise[Jet[Double]] with MathInverseTrig[Jet[Double]] with MathGamma[Jet[Double]]:
       val zero: Jet[Double] = Jet.zero[Double]

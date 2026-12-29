@@ -148,13 +148,13 @@ object AsciiMath:
 
   /** What follows `_`. Unlike standard AsciiMath, which takes only the first letter, all of the letters in `X_ij` are subscripts: it means the same as `X_(i j)`.
     *
-    * Operators such as `log_b x`, `lim_x y` and `sum_i x_i` keep the standard reading.
+    * Operators such as `log_b x`, `lim_x y` and `sum_i x_i` keep the standard reading, except that `sum_(in)` is over i and n.
     */
   private def parseSubscript(base: MathExpr[Double], str: String, depth: Int): (MathExpr[Double], String) =
     val letters = str.takeWhile(_.isLetter)
     val rest = str.substring(letters.length)
     val inBrackets = bracketedLetters(str)
-    if !takesIndices(base) then parseScript(str, depth)
+    if !takesIndices(base) && !(base == Operator("∑") && inBrackets.nonEmpty) then parseScript(str, depth)
     else if inBrackets.nonEmpty then (indices(inBrackets), str.substring(inBrackets.length + 2))
     else if letters.isEmpty || isCommand(letters, rest) then parseScript(str, depth)
     else (indices(letters), rest)
@@ -187,6 +187,16 @@ object AsciiMath:
   /** Whether this is a command and its argument, as in `x_text(max)` or `x_bb(y)`. */
   private def isCommand(letters: String, rest: String): Boolean =
     rest.headOption.exists("({[".contains(_)) && symbolMap.get(letters).exists(s => !s.func && Set[TType](UNARY, BINARY, TEXTTYPE)(s.ttype))
+
+  /** The names in a run of letters, such as i and j in `ij`. */
+  private[mathlify] def indexNames(letters: String): List[String] =
+    def name(e: MathExpr[Double]): List[String] = e match
+      case Symbol(s)   => List(s)
+      case Operator(s) => List(s)
+      case ExprSeq(es) => es.flatMap(name)
+      case _           => Nil
+    name(indices(letters))
+  end indexNames
 
   /** Single letters, apart from Greek names and infinity. Other symbols are not recognised, so that `X_in` has the indices i and n instead of ∈. */
   private def indices(letters: String): MathExpr[Double] =

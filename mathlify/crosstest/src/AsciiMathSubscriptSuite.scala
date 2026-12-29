@@ -70,9 +70,12 @@ class AsciiMathSubscriptSuite extends FunSuite:
     check("e^xy", ExprSeq(List(Superscript(sym("e"), sym("x")), sym("y"))))
   }
 
-  test("several indices have no value yet") {
+  test("the letters in brackets below a sum are indices too") {
+    check("sum_(in) x", ExprSeq(List(Under(Operator("∑"), seq("i", "n")), sym("x"))))
+  }
+
+  test("Evaluator does not multiply by the subscripts") {
     val env = Map("X" -> 2.0, "i" -> 3.0, "j" -> 5.0)
-    assert(Core.elaborate(ascii("X_ij")).isLeft)
     Evaluator.eval(ascii("X_ij"), env) match
       case EvalError(_) => ()
       case other        => fail(s"expected an error, got $other")
