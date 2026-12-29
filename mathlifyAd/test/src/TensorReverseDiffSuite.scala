@@ -100,6 +100,19 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
     assertEquals(partial("sum_i y_i sqrt(x_i)", "x"), Right(Vector(0.0, 0.25)))
   }
 
+  test("the gradient of cross-entropy is the prediction minus the answer") {
+    val z = Tensor.vector(1000.0, 1001.0, -1000.0)
+    val y = Tensor.vector(1.0, 0.0, 0.0)
+    val share = math.E / (1 + math.E)
+    List("log(sum_k e^(z_k)) - sum_c y_c z_c", "-sum_c y_c log(e^(z_c) / (sum_k e^(z_k)))").foreach { loss =>
+      val g = reverse(loss, Map("z" -> z, "y" -> y), wrt = Some(Set("z"))).fold(fail(_), identity)
+      assertEqualsDouble(g.value(Vector.empty), math.log(1 + math.E), 1e-9, loss)
+      values(g.partials("z")).zip(List(-share, share, 0.0)).foreach((a, e) => assertEqualsDouble(a, e, 1e-9, loss))
+    }
+    // something that is ruled out has no effect
+    assertEquals(reverse("log(sum_i e^(y_i))", Map("y" -> Tensor.vector(Double.NegativeInfinity, 2.0))).map(g => values(g.partials("y"))), Right(Vector(0.0, 1.0)))
+  }
+
   test("differentiating by some of the variables") {
     assertEquals(reverse("sum_i x_i^2 + k", wrt = Some(Set("x"))).map(_.partials.keySet), Right(Set("x")))
     // a step function is no problem in what is not differentiated

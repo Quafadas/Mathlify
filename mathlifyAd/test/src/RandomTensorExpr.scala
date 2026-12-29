@@ -44,8 +44,34 @@ object RandomTensorExpr:
         6 -> Gen.zip(Gen.oneOf(BinaryOp.Add, BinaryOp.Sub, BinaryOp.Mul), sub, sub).map(Binary(_, _, _)),
         3 -> Gen.zip(Gen.oneOf(BinaryOp.values.toList), sub, sub).map(Binary(_, _, _)),
         1 -> Gen.zip(sub, Gen.choose(-2, 3)).map((a, n) => Binary(BinaryOp.Pow, a, Lit(n.toDouble))),
-        4 -> Gen.zip(Gen.oneOf(functions), sub).map(Unary(_, _))
+        4 -> Gen.zip(Gen.oneOf(functions), sub).map(Unary(_, _)),
+        3 -> sumOfProducts(scope),
+        2 -> softmax(depth, scope)
       )
+
+  /** These are computed all at once, so they should come up often, with every combination of axes. */
+  private def sumOfProducts(scope: List[Axis]): Gen[Core] =
+    for
+      names <- Gen.oneOf(List("i"), List("j"), List("i", "j"), List("i", "i"))
+      over = names.zipWithIndex.map((name, k) => Axis(name, scope.size + 1 + k))
+      l <- variable(over ::: scope)
+      r <- variable(over ::: scope)
+    yield over.foldRight(Binary(BinaryOp.Mul, l, r): Core)(SumOver(_, _))
+
+  /** `log(sum_i e^z)`, `e^y / sum_i e^z` or the logarithm of that. */
+  private def softmax(depth: Int, scope: List[Axis]): Gen[Core] =
+    def exp(z: Core): Gen[Core] = Gen.oneOf(Unary(UnaryOp.Exp, z), Binary(BinaryOp.Pow, Lit(math.E), z))
+    for
+      name <- Gen.oneOf("i", "j")
+      axis = Axis(name, scope.size + 1)
+      z <- expr(depth - 1, axis :: scope).flatMap(exp)
+      y <- expr(depth - 1, scope).flatMap(exp)
+      total = SumOver(axis, z)
+      share = Binary(BinaryOp.Div, y, total)
+      e <- Gen.oneOf(Unary(UnaryOp.Log, total), share, Unary(UnaryOp.Log, share))
+    yield e
+    end for
+  end softmax
 
   private def sum(depth: Int, scope: List[Axis]): Gen[Core] =
     for
@@ -116,10 +142,11 @@ object RandomTensorExpr:
         case Unary(op, _) =>
           import UnaryOp.*
           op match
-            case Abs | Norm | Log | Sqrt => arg(0).forall(_.abs > away)
-            case Arcsin | Arccos         => arg(0).forall(_.abs < 1 - away)
-            case Tan                     => arg(0).forall(v => math.cos(v).abs > away)
-            case _                       => true
+            case Log if node.rule != TensorBackend.Rule.Plain => true
+            case Abs | Norm | Log | Sqrt                      => arg(0).forall(_.abs > away)
+            case Arcsin | Arccos                              => arg(0).forall(_.abs < 1 - away)
+            case Tan                                          => arg(0).forall(v => math.cos(v).abs > away)
+            case _                                            => true
           end match
         case Binary(op, _, exponent) =>
           import BinaryOp.*

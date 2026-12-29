@@ -142,6 +142,15 @@ val answers = trained.flatMap(net(x)(_))
 - **Any backend works.** `num`, `vec` and `mat` make `Tensor`s; for other arrays, `Ranked[2](array)` checks the number of axes.
 - `net.lines` is the whole network with numbered names, such as `W1` and `W2`.
 
+See `MakemoreSuite` for a larger example: a network with embeddings, batch normalisation and cross-entropy that learns to continue names.
+
+#### What is computed differently from how it is written
+
+`TensorBackend` recognises two patterns in a formula, and computes and differentiates each in one go. `TensorEvaluator` always does exactly what is written, so the tests can compare the two.
+
+- **Sums of products.** `sum_j A_ij B_jk` needs an array of every i×j×k product if it is done step by step. A backend can provide `sumOfProducts` to avoid that, and vecxt's does. It covers sums over several indices, such as `sum_(td) W_ktd E_itd`, and the gradients, which are sums of products too. It is not used if an element is infinite or NaN, or if both sides have an index that is not summed over.
+- **Softmax.** `e^z` is out of range for a z of 710, so `log(sum_k e^(z_k))` takes the largest z out of the sum first. `e^(z_c) / (sum_k e^(z_k))`, and its logarithm, use the same calculation. The pattern has to be within one line: in `p_c = e^(z_c) / (sum_k e^(z_k))` followed by `L = -sum_c y_c log(p_c)`, a p that is rounded to 0 still gives an infinite logarithm. Write cross-entropy as `log(sum_k e^(z_k)) - sum_c y_c z_c` instead.
+
 #### Indices and sums
 
 The number of subscripts says what a variable is: `x` is a scalar, `x_i` a vector and `X_ij` a matrix.

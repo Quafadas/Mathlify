@@ -1,7 +1,7 @@
 package mathlify
 
 import Core.*
-import TensorBackend.Node
+import TensorBackend.{Node, Rule}
 import scala.util.boundary
 import scala.util.boundary.break
 
@@ -138,7 +138,7 @@ object TensorReverseDiff:
 
       def left(op: BinaryOp, adjoint: T, a: T, b: T): T = op match
         case BinaryOp.Add | BinaryOp.Sub | BinaryOp.Mod => adjoint
-        case BinaryOp.Mul                               => scale(adjoint, b)
+        case BinaryOp.Mul                               => scale(adjoint, b) // but see `across`
         case BinaryOp.Div                               => backend.ifEqual(adjoint, zero, zero, adjoint / b)
         case BinaryOp.Pow                               => scale(adjoint, backend.ifEqual(b, zero, zero, b * get(backend.binary(BinaryOp.Pow, a, b - one))))
         case BinaryOp.Min                               => scale(adjoint, isLess(a, b))
@@ -169,6 +169,16 @@ object TensorReverseDiff:
           else a * num(extents(axis))
         }
 
+      /** The adjoint of one side of a product, given that of the product and the value of the other side. */
+      def across(adjoint: T, other: T, from: List[Axis], operand: Node[T]): T =
+        val dropped = from.filterNot(operand.axes.contains)
+        val (present, absent) = dropped.partition(axis => backend.axes(adjoint).contains(axis) || backend.axes(other).contains(axis))
+        Option.when(present.nonEmpty)(present).flatMap(backend.sumOfProducts(adjoint, other, _)) match
+          case Some(total) => reduce(total, absent, operand)
+          case None        => reduce(scale(adjoint, other), from, operand)
+        end match
+      end across
+
       var adjoints = Map.empty[String, T]
       def contribute(name: String, adjoint: T): Unit =
         adjoints = adjoints.updatedWith(name)(before => Some(before.fold(adjoint)(_ + adjoint)))
@@ -176,19 +186,36 @@ object TensorReverseDiff:
       def depends(node: Node[T]): Boolean = freeVars(node.expr).exists(variables)
 
       def go(node: Node[T], adjoint: T): Unit = if depends(node) then
-        (node.expr, node.args) match
+        def product(from: List[Axis], a: Node[T], b: Node[T]): Unit =
+          if depends(a) then go(a, across(adjoint, b.value, from, a))
+          end if
+          if depends(b) then go(b, across(adjoint, a.value, from, b))
+          end if
+        end product
+
+        def plain(): Unit = (node.expr, node.args) match
           case (Var(name), _)           => contribute(name, adjoint)
           case (Indexed(base, axes), _) =>
             val full = node.axes.filterNot(backend.axes(adjoint).contains).foldLeft(adjoint)((a, axis) => backend.repeat(a, axis, extents(axis)))
             contribute(base, backend.scatter(full, axes, positional(axes.size)))
-          case (SumOver(axis, _), List(body)) => go(body, reduce(adjoint, List(axis), body))
-          case (Unary(op, _), List(a))        => go(a, scale(adjoint, slope(op, a.value, node.value)))
-          case (Binary(op, _, _), List(a, b)) =>
+          case (SumOver(axis, _), List(body))           => go(body, reduce(adjoint, List(axis), body))
+          case (Unary(op, _), List(a))                  => go(a, scale(adjoint, slope(op, a.value, node.value)))
+          case (Binary(BinaryOp.Mul, _, _), List(a, b)) => product(node.axes, a, b)
+          case (Binary(op, _, _), List(a, b))           =>
             if depends(a) then go(a, reduce(left(op, adjoint, a.value, b.value), node.axes, a))
             end if
             if depends(b) then go(b, reduce(right(op, adjoint, a.value, b.value, node.value), node.axes, b))
             end if
           case _ => ()
+
+        (node.rule, node.args) match
+          case (Rule.SumOfProducts(over), List(a, b)) => product(node.axes ++ over, a, b)
+          case (Rule.LogSumExp(over), List(z))        =>
+            // The slope is the softmax. Nothing is added to the sum where z is -∞
+            val softmax = backend.ifEqual(z.value, num(Double.NegativeInfinity), zero, fn(UnaryOp.Exp, z.value - node.value))
+            go(z, reduce(scale(adjoint, softmax), node.axes ++ over, z))
+          case _ => plain()
+        end match
 
       go(root, start)
       Right(adjoints)
