@@ -170,10 +170,29 @@ class ReverseDiffSuite extends FunSuite:
     end for
   }
 
-  // ── Unsupported brackets ──────────────────────────────────────────────────
+  // ── abs, norm, floor and ceil ──────────────────────────────────────────────
 
-  test("reverse: |x| is an error rather than the gradient of x") {
-    assert(gradExpr("|x|", Map("x" -> -3.0)).isLeft)
+  test("reverse: |x| has slope sign(x), and 0 at the kink") {
+    List(3.0 -> 1.0, -3.0 -> -1.0, 0.0 -> 0.0).foreach { (x, slope) =>
+      List("|x|", "abs(x)", "norm(x)").foreach(s => assertGrad(gradExpr(s, Map("x" -> x)), x.abs, Map("x" -> slope)))
+    }
+  }
+
+  test("reverse: chain rule through |x|") {
+    // f = |x^2 - y| * y at x=1, y=3: value 6, ∂f/∂x = -2x*y = -6, ∂f/∂y = y + |x^2 - y| = 5
+    assertGrad(gradExpr("|x^2 - y| * y", Map("x" -> 1.0, "y" -> 3.0)), 6.0, Map("x" -> -6.0, "y" -> 5.0))
+  }
+
+  test("reverse: floor and ceil of a variable are errors that say why") {
+    List("floor(x)" -> "floor", "x + ceil(2x)" -> "ceil", "floor(x^2)" -> "floor").foreach { (s, name) =>
+      assertEquals(gradExpr(s, Map("x" -> 0.0)).left.map(_.takeWhile(_ != ':')), Left(s"$name has no useful gradient"), s)
+    }
+    val call = MathExpr.FunctionCall("floor", List(MathExpr.Symbol("x")))
+    assert(ReverseDiff.gradient(call, Map("x" -> 1.5)).isLeft)
+  }
+
+  test("reverse: floor and ceil of a constant are constants") {
+    assertGrad(gradExpr("floor(2.7) * x + ceil(pi)", Map("x" -> 5.0)), 14.0, Map("x" -> 2.0))
   }
 
   // ── nth roots ─────────────────────────────────────────────────────────────

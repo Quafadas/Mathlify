@@ -227,6 +227,7 @@ object ReverseADPage:
         case mathlify.ReverseDiff.Op.ExpOp  => "exp"
         case mathlify.ReverseDiff.Op.LogOp  => "log"
         case mathlify.ReverseDiff.Op.SqrtOp => "√"
+        case mathlify.ReverseDiff.Op.AbsOp  => "|·|"
 
       val adjText =
         if backStepIdx > 0 then s"adj=${fmt(currentAdjoints(i))}"
@@ -314,18 +315,17 @@ object ReverseADPage:
     val backStepVar = Var(0) // which backward step we're viewing
     val selectedNodeVar = Var(-1) // clicked node index
 
-    // Compute reverse-mode result reactively
-    val reverseResult: Signal[Option[mathlify.ReverseDiff.ReverseResult]] =
-      asciiResult.combineWith(varMap.signal).map { case (parseResult, vars) =>
-        parseResult.toOption.flatMap { expr =>
+    // Compute reverse-mode result reactively. None while variables are still unset, Left if there is no gradient.
+    val reverseOutcome: Signal[Option[Either[String, mathlify.ReverseDiff.ReverseResult]]] =
+      asciiResult.combineWith(varMap.signal).map {
+        case (Left(_), _)        => Some(Left("the expression could not be parsed"))
+        case (Right(expr), vars) =>
           val freeVars = mathlify.Evaluator.unboundVars(expr)
           val activeVars = vars.filter((k, _) => freeVars.contains(k))
           val allBound = freeVars.forall(v => activeVars.contains(v) && !activeVars(v).isNaN)
-          if allBound then mathlify.ReverseDiff.reverseGradient(expr, activeVars).toOption
-          else None
-          end if
-        }
+          Option.when(allBound)(mathlify.ReverseDiff.reverseGradient(expr, activeVars))
       }
+    val reverseResult: Signal[Option[mathlify.ReverseDiff.ReverseResult]] = reverseOutcome.map(_.flatMap(_.toOption))
 
     // Reset step when expression or variables change
     val resetObs = reverseResult.changes --> { _ =>
@@ -404,8 +404,8 @@ object ReverseADPage:
           p("All partial derivatives computed in a single backward pass:"),
           div(
             cls := "eval-result",
-            child <-- reverseResult.map {
-              case Some(rr) =>
+            child <-- reverseOutcome.map {
+              case Some(Right(rr)) =>
                 Callout(_.variant := "success")(
                   cls := "derivative-result",
                   div(cls := "result-row", span("f = "), strong(cls := "numeric-result", fmt(rr.value))),
@@ -413,6 +413,8 @@ object ReverseADPage:
                     div(cls := "result-row", span(s"∂f/∂$name = "), strong(cls := "numeric-result", fmt(deriv)))
                   }
                 ): HtmlElement
+              case Some(Left(msg)) =>
+                Callout(_.variant := "danger")(cls := "gradient-error", s"Error: $msg"): HtmlElement
               case None =>
                 Callout(_.variant := "neutral")(
                   "Set all variable values to compute the gradient."
@@ -506,7 +508,7 @@ object ReverseADPage:
                 case Some(rr) =>
                   buildGraph(rr.tape, rr.adjoints, selected, step, rr.backSteps): HtmlElement
                 case None =>
-                  Callout(_.variant := "neutral")("Enter an expression and set variables to see the computation graph."): HtmlElement
+                  Callout(_.variant := "neutral")("The computation graph appears here once the gradient can be computed."): HtmlElement
             }
         ),
         // Tape table
@@ -560,6 +562,7 @@ object ReverseADPage:
               case mathlify.ReverseDiff.Op.ExpOp  => "exp"
               case mathlify.ReverseDiff.Op.LogOp  => "log"
               case mathlify.ReverseDiff.Op.SqrtOp => "sqrt"
+              case mathlify.ReverseDiff.Op.AbsOp  => "abs"
             val adj = currentAdjoints(i)
             val adjStr = if backStepIdx == 0 && i != rr.tape.length - 1 then "—" else fmt(adj)
             val isOutput = i == rr.tape.length - 1

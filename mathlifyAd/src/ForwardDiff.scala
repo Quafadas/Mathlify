@@ -4,6 +4,8 @@ import MathExpr.*
 import spire.math.Jet
 import spire.math.JetDim
 import spire.implicits.given
+import scala.util.boundary
+import scala.util.boundary.{break, Label}
 
 /** Forward-mode automatic differentiation using Spire's `Jet[Double]`.
   *
@@ -16,9 +18,9 @@ object ForwardDiff:
   case class DiffResult(value: Double, partials: Map[String, Double])
 
   /** Create a MathTrig[Jet[Double]] for a specific number of infinitesimal dimensions. */
-  private def makeMathTrig(n: Int): MathTrig[Jet[Double]] =
+  private def makeMathTrig(n: Int): MathPiecewise[Jet[Double]] =
     given JetDim = JetDim(n)
-    new MathTrig[Jet[Double]]:
+    new MathPiecewise[Jet[Double]]:
       val zero: Jet[Double] = Jet.zero[Double]
       val one: Jet[Double] = Jet.one[Double]
       def fromLong(l: Long): Jet[Double] = Jet(l.toDouble)
@@ -54,6 +56,16 @@ object ForwardDiff:
       def exp(a: Jet[Double]): Jet[Double] = spire.math.exp(a)
       def log(a: Jet[Double]): Jet[Double] = spire.math.log(a)
       def sqrt(a: Jet[Double]): Jet[Double] = spire.math.sqrt(a)
+
+      // The slope is sign(a). At 0, where |a| has a kink, this uses the subgradient 0.
+      def abs(a: Jet[Double]): Jet[Double] =
+        val sign = scala.math.signum(a.real)
+        Jet(scala.math.abs(a.real), a.infinitesimal.map(_ * sign))
+      end abs
+
+      // Never reached: liftToJet replaces or rejects these.
+      def floor(a: Jet[Double]): Jet[Double] = throw UnsupportedOperationException("floor has no useful gradient")
+      def ceil(a: Jet[Double]): Jet[Double] = throw UnsupportedOperationException("ceil has no useful gradient")
     end new
   end makeMathTrig
 
@@ -87,20 +99,21 @@ object ForwardDiff:
         case EvalError(m) => Left(m)
         case _            => Left("Expression could not be fully evaluated")
     else
-      given alg: MathTrig[Jet[Double]] = makeMathTrig(n)
-      val lifted = liftToJet(prepared, n)
-      val jetEnv: Map[String, Jet[Double]] = varNames.zipWithIndex.map { case (name, idx) =>
-        name -> Jet(env(name), Array.tabulate(n)(i => if i == idx then 1.0 else 0.0))
-      }.toMap
-      Evaluator.eval[Jet[Double]](lifted, jetEnv) match
-        case Numeric(j) =>
-          val partials = varNames.zipWithIndex.map { case (name, idx) =>
-            name -> j.infinitesimal(idx)
-          }.toMap
-          Right(DiffResult(j.real, partials))
-        case EvalError(msg) => Left(msg)
-        case _              => Left("Expression could not be fully evaluated")
-      end match
+      boundary:
+        given alg: MathTrig[Jet[Double]] = makeMathTrig(n)
+        val lifted = liftToJet(prepared, n)
+        val jetEnv: Map[String, Jet[Double]] = varNames.zipWithIndex.map { case (name, idx) =>
+          name -> Jet(env(name), Array.tabulate(n)(i => if i == idx then 1.0 else 0.0))
+        }.toMap
+        Evaluator.eval[Jet[Double]](lifted, jetEnv) match
+          case Numeric(j) =>
+            val partials = varNames.zipWithIndex.map { case (name, idx) =>
+              name -> j.infinitesimal(idx)
+            }.toMap
+            Right(DiffResult(j.real, partials))
+          case EvalError(msg) => Left(msg)
+          case _              => Left("Expression could not be fully evaluated")
+        end match
     end if
   end gradient
 
@@ -112,8 +125,12 @@ object ForwardDiff:
   ): Either[String, (Double, Double)] =
     gradient(expr, env).map(dr => (dr.value, dr.partials.getOrElse(withRespectTo, 0.0)))
 
-  /** Lift a `MathExpr[Double]` to `MathExpr[Jet[Double]]` with the given number of infinitesimal dimensions. */
-  private def liftToJet(expr: MathExpr[Double], dim: Int): MathExpr[Jet[Double]] = expr match
+  /** Lift a `MathExpr[Double]` to `MathExpr[Jet[Double]]` with the given number of infinitesimal dimensions. Exits with an error at anything that has no gradient. */
+  private def liftToJet(expr: MathExpr[Double], dim: Int)(using Label[Either[String, DiffResult]]): MathExpr[Jet[Double]] = expr match
+    case StepFunction(name, arg) =>
+      StepFunction.constant(name, arg) match
+        case Right(v)     => Number(Jet(v, Array.fill(dim)(0.0)))
+        case Left(reason) => break(Left(reason))
     case Number(v)                      => Number(Jet(v, Array.fill(dim)(0.0)))
     case Symbol(n)                      => Symbol(n)
     case Constant(n)                    => Constant(n)
