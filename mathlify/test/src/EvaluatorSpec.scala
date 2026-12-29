@@ -218,7 +218,7 @@ class EvaluatorSpec extends AnyFunSuite:
   }
 
   test("eval: unsupported function returns EvalError") {
-    val expr = FunctionCall("tanh", List(Number(0.0)))
+    val expr = FunctionCall("notAFunction", List(Number(0.0)))
     assertError(eval(expr))
   }
 
