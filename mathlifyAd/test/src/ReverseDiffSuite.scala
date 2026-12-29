@@ -176,4 +176,15 @@ class ReverseDiffSuite extends FunSuite:
     assert(gradExpr("|x|", Map("x" -> -3.0)).isLeft)
   }
 
+  // ── nth roots ─────────────────────────────────────────────────────────────
+
+  test("reverse: cube root of x at 8") {
+    assertGrad(gradExpr("root(3)(x)", Map("x" -> 8.0)), 2.0, Map("x" -> 1.0 / 12.0))
+  }
+
+  test("reverse: variable degree root, x^(1/n) at x=8, n=3") {
+    // ∂/∂x = x^(1/n - 1)/n, ∂/∂n = -x^(1/n) ln(x)/n²
+    assertGrad(gradExpr("root(n)(x)", Map("x" -> 8.0, "n" -> 3.0)), 2.0, Map("x" -> 1.0 / 12.0, "n" -> -2.0 * math.log(8.0) / 9.0))
+  }
+
 end ReverseDiffSuite
