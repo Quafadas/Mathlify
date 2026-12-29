@@ -62,15 +62,16 @@ object `package` extends ScalaJSModule, build.MathlifyPublishModule:
   // ── Cross-platform Native module (no Spire — not available for Native) ──────
   object native extends ScalaNativeModule, build.MathlifyPublishModule:
     def scalaVersion = build.V.scalaVersion
-    def scalaNativeVersion = "0.5.10"
+    def scalaNativeVersion = "0.5.14"
     def mvnDeps = Seq(build.V.fastparse)
     override def artifactName = Task("mathlify")
     override def sources = Task.Sources(moduleDir / os.up / "src")
 
     object test extends TestScalaNativeModule, TestModule.Munit:
       def scalaVersion = build.V.scalaVersion
-      def scalaNativeVersion = "0.5.10"
-      def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
+      def scalaNativeVersion = "0.5.14"
+      // super adds Scala Native's test-interface, which holds the main class of the test binary
+      override def mvnDeps = super.mvnDeps() ++ Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
       def moduleDeps = Seq(native)
       override def sources = Task.Sources(moduleDir / os.up / os.up / "crosstest" / "src")
     end test
