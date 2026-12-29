@@ -1852,3 +1852,41 @@ wa-divider {
 .index-result {
   color: #047857;
 }
+
+/* The explanation below the network */
+.train-explanation {
+  margin-top: 3rem;
+  padding-top: 1rem;
+  line-height: 1.6;
+  border-top: 1px solid #e2e4e9;
+}
+
+.train-explanation .rendered-math {
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.train-explanation .rendered-math,
+.train-explanation .train-scroll {
+  margin-bottom: 1.5rem;
+}
+
+.train-explanation li {
+  margin-bottom: 0.5rem;
+}
+
+.train-purposes {
+  border-collapse: collapse;
+}
+
+.train-purposes th,
+.train-purposes td {
+  padding: 0.5rem 1rem 0.5rem 0;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid #e2e4e9;
+}
+
+.train-purposes td:nth-child(2) {
+  white-space: nowrap;
+}

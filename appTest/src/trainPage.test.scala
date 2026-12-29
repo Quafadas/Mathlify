@@ -123,4 +123,49 @@ class TrainPageTest extends PlaywrightTestBase:
     page.locator(".loss-chart svg").hover()
     assertThat(page.locator(".loss-tooltip")).containsText("at step 5")
   }
+
+  // ── What the explanation says ─────────────────────────────────────────────
+
+  private def run(): Unit =
+    val steps = page.locator(".train-steps").textContent().toInt + 2000
+    button("Run 2000 steps").click()
+    assertThat(page.locator(".train-steps")).hasText(steps.toString, new com.microsoft.playwright.assertions.LocatorAssertions.HasTextOptions().setTimeout(30000))
+  end run
+
+  test("the explanation is right that there are 17 parameters") {
+    openTrainPage()
+    assertThat(page.locator(".train-explanation")).containsText("17 parameters")
+    assertThat(page.locator(".train-explanation math").first()).isVisible()
+    assertThat(page.locator(".train-parameter td")).hasCount(17)
+    field("Size of k").fill("2")
+    assertThat(page.locator(".train-parameter td")).hasCount(9)
+  }
+
+  test("the explanation is right that two units learn exclusive or, but not from the first random start") {
+    openTrainPage()
+    field("Size of k").fill("2")
+    run()
+    assertEqualsDouble(loss, 0.5, 0.05)
+    button("New random start").click()
+    assertThat(page.locator(".train-steps")).hasText("0")
+    run()
+    assert(loss < 0.01, loss)
+  }
+
+  test("the explanation is right that one unit can't learn exclusive or") {
+    openTrainPage()
+    field("Size of k").fill("1")
+    run()
+    assert(loss > 0.6, loss)
+  }
+
+  test("the explanation is right that without a hidden layer the loss settles at 1") {
+    openTrainPage()
+    val formulas = page.locator(".train-explanation code").allTextContents().asScala
+    field("Loss").fill(formulas(0))
+    field("Prediction for row i").fill(formulas(1))
+    run()
+    assertEqualsDouble(loss, 1.0, 0.001)
+    predictions.foreach(assertEqualsDouble(_, 0.5, 0.001))
+  }
 end TrainPageTest
