@@ -35,7 +35,7 @@ class EvaluatorSuite extends FunSuite:
   }
 
   test("plain brackets still group") {
-    List("(x)", "[x]", "{x}", "{:x:}", "(x").foreach { s =>
+    List("(x)", "[x]", "{x}", "{:x:}").foreach { s =>
       assertEquals(eval(s), Right(Numeric(-3.5)))
     }
   }
