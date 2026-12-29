@@ -1530,3 +1530,125 @@ wa-divider {
     grid-column: 1 / -1;
   }
 }
+
+/* Train a neural network */
+.train-page {
+  --train-text: #191919;
+  --train-text-secondary: #666666;
+  --train-grid: #e2e4e9;
+  --train-line: #257de0;
+  --train-surface: #ffffff;
+}
+
+.train-page > .cards-grid,
+.train-page > wa-callout {
+  margin-top: 1.5rem;
+}
+
+.train-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.train-prediction {
+  margin-top: 1.5rem;
+}
+
+.train-loss .rendered-math,
+.train-prediction .rendered-math {
+  overflow-x: auto;
+}
+
+.train-page .train-note {
+  margin-top: 1rem;
+  color: var(--train-text-secondary);
+  font-size: 0.9rem;
+}
+
+.train-scroll {
+  overflow-x: auto;
+}
+
+.train-table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.train-table th,
+.train-table td {
+  padding: 0.25rem 0.75rem;
+  text-align: right;
+  border-bottom: 1px solid var(--train-grid);
+}
+
+.train-table th {
+  color: var(--train-text-secondary);
+  font-weight: 600;
+}
+
+.train-predicted {
+  font-weight: 600;
+}
+
+.train-parameter {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  overflow-x: auto;
+}
+
+.train-parameter .train-table {
+  width: auto;
+}
+
+.train-parameter-name {
+  min-width: 2rem;
+  font-style: italic;
+}
+
+.loss-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.loss-grid,
+.loss-crosshair {
+  stroke: var(--train-grid);
+  stroke-width: 1;
+}
+
+.loss-crosshair {
+  stroke: var(--train-text-secondary);
+}
+
+.loss-line {
+  fill: none;
+  stroke: var(--train-line);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.loss-dot {
+  fill: var(--train-line);
+  stroke: var(--train-surface);
+  stroke-width: 2;
+}
+
+.loss-tick {
+  fill: var(--train-text-secondary);
+  font-size: 12px;
+}
+
+.loss-tooltip {
+  fill: var(--train-text);
+  font-size: 13px;
+}
+
+.loss-tooltip-value {
+  font-weight: 600;
+}

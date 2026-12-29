@@ -144,6 +144,21 @@ object HomePage:
           "Explore Backprop",
           onClick --> (_ => router.pushState(Page.ReverseAD))
         )
+      ),
+      Card(_.withHeader := true)(
+        cls := "home-card",
+        div(
+          slot := "header",
+          Icon()("chart-line"),
+          span(" Train a Neural Network")
+        ),
+        p(
+          "Paste some data, write a small neural network as a single formula with sums and indices, and watch gradient descent train it in your browser."
+        ),
+        Button()(
+          "Start Training",
+          onClick --> (_ => router.pushState(Page.Train))
+        )
       )
     )
 end HomePage
