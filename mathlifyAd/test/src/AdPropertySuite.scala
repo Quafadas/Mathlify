@@ -104,6 +104,23 @@ class AdPropertySuite extends ScalaCheckSuite:
     }
   }
 
+  property("reverse mode for tensors gives the same gradient on numbers") {
+    forAll(expression, anyEnv) { (e: Expr, env: Env) =>
+      val tensors = env.view.mapValues(v => Tensor.scalar(v): Tensor[Double]).toMap
+      (ReverseDiff.reverseGradient(e, env), Core.elaborate(e).flatMap(TensorReverseDiff.gradient(_, tensors))) match
+        case (Right(r), Right(t)) =>
+          (isRegular(r.tape) && isComparable(coreValue(e, env))) ==> {
+            val scale = 1 + r.backSteps.map(_.adjointIncrement.abs).foldLeft(0.0)(_ max _)
+            all(env.keys.toList.map { name =>
+              val (p, q) = (r.partials.getOrElse(name, 0.0), t.partials.get(name).fold(0.0)(_(Vector.empty)))
+              close(p, q, 1e-9 * scale) :| s"∂/∂$name: ReverseDiff $p, TensorReverseDiff $q"
+            }*)
+          }
+        case _ => undecided // Gamma is not supported for tensors, and dividing by zero is not an error
+      end match
+    }
+  }
+
   property("the gradient is close to a numerical derivative") {
     forAll(expression, typicalEnv) { (e: Expr, env: Env) =>
       ReverseDiff.reverseGradient(e, env) match

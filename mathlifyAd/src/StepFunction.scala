@@ -21,6 +21,9 @@ private[mathlify] object StepFunction:
         case Numeric(v)   => Right(v)
         case EvalError(m) => Left(m)
         case _            => Left(s"Could not evaluate $name")
-    else if name == "sgn" then Left("sgn has no useful gradient: it is 0 everywhere except at 0, where it is undefined")
-    else Left(s"$name has no useful gradient: it is 0 between integers and undefined at them")
+    else Left(noGradient(name))
+
+  def noGradient(name: String): String =
+    if name == "sgn" then "sgn has no useful gradient: it is 0 everywhere except at 0, where it is undefined"
+    else s"$name has no useful gradient: it is 0 between integers and undefined at them"
 end StepFunction

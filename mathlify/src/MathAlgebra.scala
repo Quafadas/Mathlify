@@ -115,6 +115,19 @@ object MathTrig:
   end given
 end MathTrig
 
+/** Comparisons for numbers. Both are false if either argument is NaN, unlike with `Ordering`. */
+trait MathCompare[A]:
+  def less(a: A, b: A): Boolean
+  def equal(a: A, b: A): Boolean
+end MathCompare
+
+object MathCompare:
+  given MathCompare[Double] with
+    def less(a: Double, b: Double): Boolean = a < b
+    def equal(a: Double, b: Double): Boolean = a == b
+  end given
+end MathCompare
+
 /** Converts a value of type A to a display string. */
 trait MathShow[-A]:
   def show(a: A): String

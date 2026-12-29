@@ -78,6 +78,8 @@ sealed trait EvalResult[+A]
 | **Free variables** | `Core.freeVars(expr): List[String]` | In order of first appearance. |
 | **Free indices** | `Core.freeAxes(expr): List[Axis]` | The indices that are not summed over, in order of first appearance. They are the axes of the result. |
 | **Evaluate with indices** | `TensorEvaluator.eval[A](expr, env, sizes, order)(using MathTrig[A])` | Computes an expression with indices for tensors with any type of element. A slow but simple reference. |
+| **Evaluate on a backend** | `TensorBackend.eval(expr, env, sizes, order)(using TensorBackend[In, T])` | The same with whole arrays. A backend implements the few operations in `TensorBackend`; `ReferenceBackend` is the simplest one. |
+| **Gradient with indices** | `TensorReverseDiff.gradient(expr, env, sizes, wrt)(using TensorBackend[In, T])` | In `mathlify-ad`. Reverse mode on any backend, for expressions whose result is a number. Gamma and factorials are not supported yet. |
 
 #### Indices and sums
 
