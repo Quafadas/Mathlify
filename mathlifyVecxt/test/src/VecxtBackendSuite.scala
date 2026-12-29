@@ -89,6 +89,39 @@ class VecxtBackendSuite extends ScalaCheckSuite:
     assertEquals(product(VecxtBackend.read(NDArray(Array(1.0, Double.PositiveInfinity, 0.0), Array(3)), List(j)), j), None)
   }
 
+  test("zero wins over infinity in gradients") {
+    val (i, j) = (Core.Axis("i"), Core.Axis("j"))
+    val a = Tensor.vector(0.0, 2.0, Double.PositiveInfinity, Double.NaN)
+    val b = Tensor.vector(Double.PositiveInfinity, Double.NaN, 0.0, -3.0)
+    val reference = summon[ReferenceBackend[Double]]
+    def result(bAxis: Core.Axis, out: Core.Axis*) =
+      val axes = out.toList
+      val expected = reference.scale(reference.read(a, List(i)), reference.read(b, List(bAxis))).map(reference.write(_, axes))
+      val actual = VecxtBackend.scale(VecxtBackend.read(toNDArray(a), List(i)), VecxtBackend.read(toNDArray(b), List(bAxis))).map(c => fromNDArray(VecxtBackend.write(c, axes)))
+      (actual, expected) match
+        case (Right(x), Right(y: Tensor.Dense[Double])) => assert(close(x, y, 0), s"$x, $y")
+        case other                                      => fail(other.toString)
+      end match
+    end result
+    result(i, i)
+    result(j, i, j)
+    result(j, j, i)
+  }
+
+  test("copying any view") {
+    val t = Tensor.Dense(List(2, 3, 4), Vector.tabulate(24)(_.toDouble))
+    val axes = List("i", "j", "k").map(Core.Axis(_))
+    axes.permutations.foreach { order =>
+      val written = VecxtBackend.write(VecxtBackend.read(toNDArray(t), axes), order)
+      val expected = summon[ReferenceBackend[Double]].write(summon[ReferenceBackend[Double]].read(t, axes), order)
+      assertEquals(fromNDArray(written): Tensor[Double], expected)
+    }
+    val square = toNDArray(Tensor.Dense[Double](List(0, 0), Vector.empty))
+    assertEquals(TensorBackend.eval(core("X_ii"), Map("X" -> square)).map(fromNDArray(_).shape), Right(List(0)))
+    val empty = Tensor.Dense[Double](List(2, 0), Vector.empty)
+    assertEquals(fromNDArray(VecxtBackend.write(VecxtBackend.read(toNDArray(empty), axes.take(2)), axes.take(2).reverse)).shape, List(0, 2))
+  }
+
   test("the result does not share its elements with an input") {
     val x = NDArray(Array(1.0, 2.0), Array(2))
     val result = TensorBackend.eval(core("x_i"), Map("x" -> x)).fold(fail(_), identity)

@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "devDependencies": {
+    "@stdlib/blas-base-dgemm": "0.1.1",
     "jsdom": "^31.3.0",
     "jsdom-global": "^3.0.2"
   },

@@ -112,9 +112,7 @@ object TensorReverseDiff:
       end extension
       val (zero, half, one, two) = (num(0), num(0.5), num(1), num(2))
 
-      /** `adjoint * slope`, except that a zero wins over an infinity or NaN: what has no effect has none, however steep the function. */
-      def scale(adjoint: T, slope: T): T =
-        backend.ifEqual(adjoint, zero, zero, backend.ifEqual(slope, zero, zero, adjoint * slope))
+      def scale(adjoint: T, slope: T): T = get(backend.scale(adjoint, slope))
 
       def slope(op: UnaryOp, a: T, value: T): T = op match
         case UnaryOp.Neg => num(-1)

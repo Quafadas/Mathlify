@@ -19,7 +19,9 @@ object `package` extends ScalaJSModule, build.MathlifyPublishModule:
     def scalaJSVersion = build.V.scalaJSVersion
     def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}", mvn"org.scalameta::munit-scalacheck::${build.V.munitScalaCheckVersion}")
     def moduleDeps = Seq(build.mathlifyVecxt, build.mathlifyAd, build.mathlifyAd.test)
-    override def jsEnvConfig = JsEnvConfig.JsDom()
+    // vecxt gets matrix products from an npm package. This is the small one with only that function
+    def moduleKind = Task(ModuleKind.ESModule)
+    override def scalaJSImportMap = Seq(ESModuleImportMapping.Prefix("@stdlib/blas/base/dgemm/lib", "@stdlib/blas-base-dgemm"))
     override def sources = Task.Sources(moduleDir / os.up / "test" / "src")
   end test
 

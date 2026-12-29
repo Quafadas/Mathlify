@@ -11,8 +11,8 @@ import vecxt.all.*
   * TensorReverseDiff.gradient(expr, Map("A" -> a, "x" -> x, "y" -> y))
   * }}}
   *
-  * Written to be simple rather than fast: arrays are expanded to the same shape before they are combined. Only sums of products, such as `sum_j A_ij B_jk`, are treated specially,
-  * because computing every product first would need far more memory than the result.
+  * Written to be simple rather than as fast as possible: arrays are expanded to the same shape before they are combined. Only sums of products, such as `sum_j A_ij B_jk`, are
+  * treated specially, because computing every product first would need far more memory than the result.
   */
 object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
 
@@ -35,13 +35,11 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
       // A step along the diagonal is a step along each of the axes
       def total(name: Axis, steps: Array[Int]) = axes.zip(steps).collect { case (`name`, step) => step }.sum
       val shape = names.map(name => in.shape(axes.indexOf(name)))
-      Named(names, copy(in, shape, names.map(total(_, in.strides))))
+      // vecxt has no views without elements
+      val diagonal = if shape.contains(0) then stored(shape, Array.empty) else NDArray(in.data, shape.toArray, names.map(total(_, in.strides)).toArray, in.offset)
+      Named(names, diagonal)
     end if
   end read
-
-  /** The elements at these steps from the first one, without any overlap with `in`. */
-  private def copy(in: NDArray[Double], shape: List[Int], strides: List[Int]): NDArray[Double] =
-    stored(shape, positions(shape).map(at => in.data(in.offset + at.zip(strides).map(_ * _).sum)).toArray)
 
   /** Every position in an array of this shape, in the order in which vecxt stores them: the first axis varies fastest. */
   private def positions(shape: List[Int]): Iterator[List[Int]] = TensorEvaluator.positions(shape.reverse).map(_.reverse)
@@ -52,7 +50,7 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
 
   def write(a: Named, axes: List[Axis]): NDArray[Double] =
     val arranged = arrange(a, axes, Map.empty)
-    copy(arranged, arranged.shape.toList, arranged.strides.toList) // so that changing the result in place can't change an input
+    stored(arranged.shape.toList, arranged.toArray) // a copy, so that changing the result in place can't change an input
   end write
 
   def axes(a: Named): List[Axis] = a.axes
@@ -93,13 +91,23 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
     val (axes, arrays) = align(a, b)
     val (l, r) = (arrays(0), arrays(1))
     val result = op match
-      case BinaryOp.Add => Right(l + r)
-      case BinaryOp.Sub => Right(l - r)
-      case BinaryOp.Mul => Right(l * r)
-      case BinaryOp.Div => Right(l / r)
-      case _            => elementwise(l.shape, l.toArray.zip(r.toArray).map(op.applyTo(_, _)))
+      case BinaryOp.Add                   => Right(l + r)
+      case BinaryOp.Sub                   => Right(l - r)
+      case BinaryOp.Mul                   => Right(l * r)
+      case BinaryOp.Div                   => Right(l / r)
+      case BinaryOp.Pow if b.axes.isEmpty => Right(stored(l.shape.toList, l.toArray ** b.array.toArray.head))
+      case _                              => elementwise(l.shape, l.toArray.zip(r.toArray).map(op.applyTo(_, _)))
     result.map(Named(axes, _))
   end binary
+
+  override def scale(a: Named, b: Named): Either[String, Named] =
+    val (axes, arrays) = align(a, b)
+    val (l, r) = (arrays(0).toArray, arrays(1).toArray)
+    val product = l * r
+    product.`zeroWhere!`(l, 0, ComparisonOp.EQ)
+    product.`zeroWhere!`(r, 0, ComparisonOp.EQ)
+    Right(Named(axes, stored(arrays(0).shape.toList, product)))
+  end scale
 
   private def elementwise(shape: Array[Int], values: Array[Either[String, Double]]): Either[String, NDArray[Double]] =
     values.collectFirst { case Left(m) => m }.toLeft(stored(shape.toList, values.collect { case Right(v) => v }))
@@ -121,49 +129,36 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
   override def sumOfProducts(a: Named, b: Named, axes: List[Axis]): Option[Named] =
     val (inner, along) = a.axes.filter(b.axes.contains).partition(axes.contains)
     // With an axis that both have and that stays, it isn't one matrix product but many
-    if along.nonEmpty || !isFinite(a) || !isFinite(b) then None
+    if along.nonEmpty then None
     else
       val (l, r) = (sumAll(a, axes.filterNot(b.axes.contains)), sumAll(b, axes.filterNot(a.axes.contains)))
       def sizes(of: Named, axes: List[Axis]) = axes.map(axis => of.array.shape(of.axes.indexOf(axis)))
       val (rows, columns) = (l.axes.filterNot(inner.contains), r.axes.filterNot(inner.contains))
       val shape = sizes(l, rows) ++ sizes(r, columns)
-      val elements = matrixProduct(
-        arrange(l, rows ++ inner, Map.empty).toArray,
-        arrange(r, inner ++ columns, Map.empty).toArray,
-        sizes(l, rows).product,
-        sizes(l, inner).product,
-        sizes(r, columns).product
-      )
-      Some(Named(rows ++ columns, stored(shape, elements)))
+      val (left, right) = (arrange(l, rows ++ inner, Map.empty).toArray, arrange(r, inner ++ columns, Map.empty).toArray)
+      Option.when(isFinite(left) && isFinite(right)) {
+        val elements = matrixProduct(left, right, sizes(l, rows).product, sizes(l, inner).product, sizes(r, columns).product)
+        Named(rows ++ columns, stored(shape, elements))
+      }
     end if
   end sumOfProducts
 
-  private def isFinite(a: Named): Boolean = a.array.toArray.forall(v => !v.isNaN && !v.isInfinite)
+  private def isFinite(elements: Array[Double]): Boolean =
+    var k = 0
+    while k < elements.length && elements(k) - elements(k) == 0 do k += 1 // the difference is NaN for an infinity
+    end while
+    k == elements.length
+  end isFinite
 
   private def sumAll(a: Named, axes: List[Axis]): Named = axes.foldLeft(a)(sum)
 
-  /** All three matrices are stored a column at a time. Not vecxt's own product, because in the browser that needs another JavaScript library. */
+  /** All three matrices are stored a column at a time. */
   private def matrixProduct(a: Array[Double], b: Array[Double], rows: Int, inner: Int, columns: Int): Array[Double] =
-    val c = new Array[Double](rows * columns)
-    var column = 0
-    while column < columns do
-      var k = 0
-      while k < inner do
-        val factor = b(column * inner + k)
-        // Worthwhile because data often has many zeros, with one column for each letter for example
-        if factor != 0 then
-          var row = 0
-          while row < rows do
-            c(column * rows + row) += factor * a(k * rows + row)
-            row += 1
-          end while
-        end if
-        k += 1
-      end while
-      column += 1
-    end while
-    c
-  end matrixProduct
+    if rows == 0 || inner == 0 || columns == 0 then new Array[Double](rows * columns)
+    else quietly(NDArray(a, Array(rows, inner)) @@ NDArray(b, Array(inner, columns))).data
+
+  /** In JavaScript, vecxt prints a warning that it is slow for every matrix product, which would be thousands of lines while training. */
+  private def quietly[A](calculation: => A): A = Console.withOut(java.io.OutputStream.nullOutputStream())(calculation)
 
   def repeat(a: Named, axis: Axis, size: Int): Named =
     val axes = a.axes :+ axis

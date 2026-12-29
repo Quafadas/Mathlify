@@ -36,6 +36,12 @@ trait TensorBackend[In, T]:
   /** Add up along an axis that `a` has. */
   def sum(a: T, axis: Axis): T
 
+  /** `a * b`, except that a zero wins over an infinity or NaN. Gradients use it, as what has no effect has none, however steep the function. */
+  def scale(a: T, b: T): Either[String, T] =
+    val zero = literal(0)
+    binary(BinaryOp.Mul, a, b).map(product => ifEqual(a, zero, zero, ifEqual(b, zero, zero, product)))
+  end scale
+
   /** The largest element along an axis that `a` has, or -∞ if there are none. */
   def max(a: T, axis: Axis): T
 
