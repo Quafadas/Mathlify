@@ -116,6 +116,8 @@ class VecxtBackendSuite extends ScalaCheckSuite:
       val expected = summon[ReferenceBackend[Double]].write(summon[ReferenceBackend[Double]].read(t, axes), order)
       assertEquals(fromNDArray(written): Tensor[Double], expected)
     }
+    val square = toNDArray(Tensor.Dense[Double](List(0, 0), Vector.empty))
+    assertEquals(TensorBackend.eval(core("X_ii"), Map("X" -> square)).map(fromNDArray(_).shape), Right(List(0)))
     val empty = Tensor.Dense[Double](List(2, 0), Vector.empty)
     assertEquals(fromNDArray(VecxtBackend.write(VecxtBackend.read(toNDArray(empty), axes.take(2)), axes.take(2).reverse)).shape, List(0, 2))
   }

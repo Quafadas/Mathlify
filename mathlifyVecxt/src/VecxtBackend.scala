@@ -35,43 +35,11 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
       // A step along the diagonal is a step along each of the axes
       def total(name: Axis, steps: Array[Int]) = axes.zip(steps).collect { case (`name`, step) => step }.sum
       val shape = names.map(name => in.shape(axes.indexOf(name)))
-      Named(names, copy(in, shape, names.map(total(_, in.strides))))
+      // vecxt has no views without elements
+      val diagonal = if shape.contains(0) then stored(shape, Array.empty) else NDArray(in.data, shape.toArray, names.map(total(_, in.strides)).toArray, in.offset)
+      Named(names, diagonal)
     end if
   end read
-
-  /** The elements at these steps from the first one, without any overlap with `in`. */
-  private def copy(in: NDArray[Double], shape: List[Int], strides: List[Int]): NDArray[Double] =
-    val (sizes, steps, data) = (shape.toArray, strides.toArray, in.data)
-    val elements = new Array[Double](sizes.product)
-
-    // Fills everything along the axes up to this one, and returns the position after that
-    def fill(axis: Int, from: Int, to: Int): Int =
-      if axis < 0 then
-        elements(to) = data(from)
-        to + 1
-      else
-        val (size, step) = (sizes(axis), steps(axis))
-        var next = to
-        var i = 0
-        if axis == 0 then
-          while i < size do
-            elements(next) = data(from + i * step)
-            next += 1
-            i += 1
-          end while
-        else
-          while i < size do
-            next = fill(axis - 1, from + i * step, next)
-            i += 1
-          end while
-        end if
-        next
-      end if
-    end fill
-    if elements.nonEmpty then fill(sizes.length - 1, in.offset, 0)
-    end if
-    stored(shape, elements)
-  end copy
 
   /** Every position in an array of this shape, in the order in which vecxt stores them: the first axis varies fastest. */
   private def positions(shape: List[Int]): Iterator[List[Int]] = TensorEvaluator.positions(shape.reverse).map(_.reverse)
@@ -82,7 +50,7 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
 
   def write(a: Named, axes: List[Axis]): NDArray[Double] =
     val arranged = arrange(a, axes, Map.empty)
-    copy(arranged, arranged.shape.toList, arranged.strides.toList) // so that changing the result in place can't change an input
+    stored(arranged.shape.toList, arranged.toArray) // a copy, so that changing the result in place can't change an input
   end write
 
   def axes(a: Named): List[Axis] = a.axes
@@ -123,38 +91,22 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
     val (axes, arrays) = align(a, b)
     val (l, r) = (arrays(0), arrays(1))
     val result = op match
-      case BinaryOp.Add => Right(l + r)
-      case BinaryOp.Sub => Right(l - r)
-      case BinaryOp.Mul => Right(l * r)
-      case BinaryOp.Div => Right(l / r)
-      case BinaryOp.Pow => Right(power(l, r))
-      case _            => elementwise(l.shape, l.toArray.zip(r.toArray).map(op.applyTo(_, _)))
+      case BinaryOp.Add                   => Right(l + r)
+      case BinaryOp.Sub                   => Right(l - r)
+      case BinaryOp.Mul                   => Right(l * r)
+      case BinaryOp.Div                   => Right(l / r)
+      case BinaryOp.Pow if b.axes.isEmpty => Right(stored(l.shape.toList, l.toArray ** b.array.toArray.head))
+      case _                              => elementwise(l.shape, l.toArray.zip(r.toArray).map(op.applyTo(_, _)))
     result.map(Named(axes, _))
   end binary
 
-  private def power(a: NDArray[Double], b: NDArray[Double]): NDArray[Double] =
-    val (bases, exponents) = (a.toArray, b.toArray)
-    val elements = new Array[Double](bases.length)
-    var k = 0
-    while k < elements.length do
-      elements(k) = math.pow(bases(k), exponents(k))
-      k += 1
-    end while
-    stored(a.shape.toList, elements)
-  end power
-
-  /** The same as by default, but in one pass. */
   override def scale(a: Named, b: Named): Either[String, Named] =
     val (axes, arrays) = align(a, b)
     val (l, r) = (arrays(0).toArray, arrays(1).toArray)
-    val elements = new Array[Double](l.length)
-    var k = 0
-    while k < l.length do
-      if l(k) != 0 && r(k) != 0 then elements(k) = l(k) * r(k)
-      end if
-      k += 1
-    end while
-    Right(Named(axes, stored(arrays(0).shape.toList, elements)))
+    val product = l * r
+    product.`zeroWhere!`(l, 0, ComparisonOp.EQ)
+    product.`zeroWhere!`(r, 0, ComparisonOp.EQ)
+    Right(Named(axes, stored(arrays(0).shape.toList, product)))
   end scale
 
   private def elementwise(shape: Array[Int], values: Array[Either[String, Double]]): Either[String, NDArray[Double]] =
