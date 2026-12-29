@@ -53,48 +53,11 @@ object Training:
 
   def parseFormula(text: String): Either[String, Core] = AsciiMath.translate(text).flatMap(Core.elaborate(_))
 
-  /** Each use of a variable, with its indices. */
-  private def uses(expr: Core): List[(String, List[Core.Axis])] = expr match
-    case Core.Lit(_)           => Nil
-    case Core.Var(name)        => List(name -> Nil)
-    case Core.Indexed(base, a) => List(base -> a)
-    case Core.SumOver(_, body) => uses(body)
-    case Core.Index(_, _)      => Nil
-    case Core.Unary(_, arg)    => uses(arg)
-    case Core.Binary(_, l, r)  => uses(l) ++ uses(r)
-
-  /** The shape of every parameter. Sizes come from the data where an index is shared with it, and otherwise from `chosen`. */
-  private def parameterShapes(uses: List[(String, List[Core.Axis])], data: Data, chosen: Map[String, Int]): (Map[String, List[Int]], List[(String, Int)]) =
-    // An axis of a variable, and the index it is written with, have the same size
-    type Place = (String, Int) | Core.Axis
-    val links: List[(Place, Place)] = uses.flatMap((name, axes) => axes.zipWithIndex.map((axis, k) => ((name, k), axis)))
-
-    @annotation.tailrec
-    def spread(known: Map[Place, Int]): Map[Place, Int] =
-      val more = links.flatMap((a, b) => known.get(a).map(b -> _) ++ known.get(b).map(a -> _)).filterNot((place, _) => known.contains(place))
-      if more.isEmpty then known else spread(more.toMap ++ known)
-      end if
-    end spread
-
-    @annotation.tailrec
-    def fill(known: Map[Place, Int], asked: List[(String, Int)]): (Map[Place, Int], List[(String, Int)]) =
-      uses.flatMap(_._2).find(!known.contains(_)) match
-        case None       => (known, asked)
-        case Some(axis) =>
-          val size = chosen.getOrElse(axis.name, defaultSize)
-          fill(spread(known.updated(axis, size)), (asked :+ (axis.name -> size)).distinct)
-    end fill
-
-    val fromData: Map[Place, Int] = data.arrays.flatMap((name, a) => a.shape.toList.zipWithIndex.map((size, k) => (name, k) -> size))
-    val (known, asked) = fill(spread(fromData), Nil)
-    val shapes = uses.reverse.collect { case (name, axes) if !data.arrays.contains(name) => name -> axes.indices.toList.map(k => known((name, k))) }
-    (shapes.toMap, asked)
-  end parameterShapes
-
   /** Work out the parameters of `loss`, and give them random values. */
   def start(data: Data, loss: Core, prediction: Core, sizes: Map[String, Int], seed: Int): Either[String, State] =
-    val used = uses(loss)
-    val (shapes, asked) = parameterShapes(used, data, sizes)
+    val used = IndexNotation.uses(loss)
+    val (all, asked) = IndexNotation.shapes(used, data.arrays.view.mapValues(_.shape.toList).toMap)(_.name, sizes.getOrElse(_, defaultSize))
+    val shapes = all -- data.arrays.keys
     if shapes.isEmpty then Left("The loss has no parameters to train: every letter other than x and y is one")
     else
       val random = scala.util.Random(seed)

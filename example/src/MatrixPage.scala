@@ -86,6 +86,9 @@ object MatrixPage:
       case Right(expr) => mathlify.LaminarRenderer.render(expr)
       case Left(_)     => span(ascii)
 
+  private def inlineMath(ascii: String): HtmlElement =
+    mathlify.AsciiMath.translate(ascii).fold(_ => span(ascii), mathlify.LaminarRenderer.renderInline)
+
   def render(pageSignal: Signal[Page.Matrix]): HtmlElement =
     selectedCell.set(None)
     hovered.set(None)
@@ -218,6 +221,7 @@ object MatrixPage:
             ): HtmlElement
         }
       ),
+      notationSection(parsedA, parsedB),
       // Push URL query params whenever inputs change
       asciiA.signal.combineWith(asciiB.signal).changes --> { (a, b) =>
         router.replaceState(Page.Matrix(a, b))
@@ -231,6 +235,61 @@ object MatrixPage:
       }
     )
   end render
+
+  // ── The same thing in index notation ──────────────────────────────────────
+
+  private val variations = List(
+    "Matrix product" -> "C_ik = sum_j A_ij B_jk",
+    "Other letters" -> "C_rs = sum_t A_rt B_ts",
+    "The other way round" -> "C_ik = sum_j B_ij A_jk",
+    "Transpose" -> "C_ij = A_ji",
+    "Row totals" -> "r_i = sum_j A_ij",
+    "Before adding up" -> "T_ijk = A_ij B_jk"
+  )
+
+  private def notationSection(a: Signal[Either[String, ParsedMatrix]], b: Signal[Either[String, ParsedMatrix]]): HtmlElement =
+    val formula = Var(variations.head._2)
+    def tensor(m: ParsedMatrix) = mathlify.Tensor.Dense(List(m.rows, m.cols), m.data)
+    val sheet = formula.signal.combineWith(a, b).map { (text, a, b) =>
+      for
+        a <- a.left.map(e => s"Matrix A: $e")
+        b <- b.left.map(e => s"Matrix B: $e")
+        lines <- IndexNotation.parse(text)
+        sheet <- IndexNotation.evaluate(lines, List("A" -> tensor(a), "B" -> tensor(b)))
+      yield sheet
+    }
+
+    div(
+      cls := "notation-section",
+      h2("The same thing in index notation"),
+      p("The whole calculation above fits in one line:"),
+      div(cls := "rendered-math", mathml(variations.head._2)),
+      ul(
+        li(inlineMath("A_ij"), " is one element of A: row i, column j. ", inlineMath("B_jk"), " is row j, column k of B."),
+        li(
+          inlineMath("i"),
+          " and ",
+          inlineMath("k"),
+          " are on the left, so there is one answer for each pair of them: i picks the row of A and k the column of B."
+        ),
+        li(inlineMath("j"), " is summed over: walk along the row of A and down the column of B together, multiplying and adding up."),
+        li("Both use the letter j, so A needs as many columns as B has rows. That is the rule about inner dimensions.")
+      ),
+      p("Click a cell of the answer to see its sum written out. Then try the other formulas, or write your own with the A and B from above."),
+      div(
+        cls := "index-examples",
+        variations.map((name, text) =>
+          button(typ := "button", cls := "index-example", aria.pressed <-- formula.signal.map(f => (f == text).toString), name, onClick --> (_ => formula.set(text)))
+        )
+      ),
+      Textarea(_.label := "Formula", _.rows := 2)(value <-- formula.signal, onInput.mapToValue --> formula.writer),
+      IndexView.typeset(formula.signal),
+      IndexView.render(sheet),
+      p("To try this with more tensors and random numbers, see ", explorerLink, ".")
+    )
+  end notationSection
+
+  private def explorerLink: HtmlElement = a(router.navigateTo(Page.Notation), "Explore index notation")
 
   // ── Editable input grid (hoverable, writes back to ascii Var) ─────────────
 

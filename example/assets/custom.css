@@ -1561,7 +1561,7 @@ wa-divider {
   overflow-x: auto;
 }
 
-.train-page .train-note {
+.train-page wa-card .train-note {
   margin-top: 1rem;
   color: var(--train-text-secondary);
   font-size: 0.9rem;
@@ -1651,4 +1651,204 @@ wa-divider {
 
 .loss-tooltip-value {
   font-weight: 600;
+}
+
+/* Index notation */
+.notation-section {
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid #e2e4e9;
+}
+
+.notation-section ul {
+  margin: 1rem 0;
+}
+
+.notation-section li {
+  margin-bottom: 0.4rem;
+}
+
+.index-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.index-example {
+  padding: 0.35rem 0.8rem;
+  font: inherit;
+  font-size: 0.9rem;
+  height: auto;
+  color: #1e293b;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.index-example:hover {
+  background: #e2e8f0;
+}
+
+.index-example[aria-pressed="true"] {
+  color: #fff;
+  background: #3b5998;
+  border-color: #3b5998;
+}
+
+.index-math {
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-x: auto;
+}
+
+.notation-page wa-card .index-note {
+  min-height: 1.5rem;
+  margin: 1rem 0;
+}
+
+.index-controls {
+  align-items: flex-end;
+}
+
+.index-view {
+  margin: 1.5rem 0;
+}
+
+.index-error {
+  padding: 1rem;
+  color: #7f1d1d;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  border-radius: 6px;
+}
+
+.index-tensors {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.index-step {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  max-width: 100%;
+}
+
+.index-arrow {
+  font-size: 1.5rem;
+  color: #3b5998;
+}
+
+.index-tensor {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.index-name {
+  font-size: 1.2rem;
+  font-style: italic;
+  font-weight: 600;
+  color: #3b5998;
+}
+
+.index-shape {
+  font-size: 0.85rem;
+  color: #666666;
+}
+
+.index-table {
+  width: auto;
+  margin-top: 0.4rem;
+  border-collapse: separate;
+  border-spacing: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.index-table caption {
+  font-size: 0.85rem;
+  text-align: left;
+  color: #666666;
+}
+
+.index-table th {
+  padding: 0 0.3rem;
+  font-size: 0.75rem;
+  font-weight: 400;
+  text-align: center;
+  vertical-align: middle;
+  color: #666666;
+  border: none;
+}
+
+.index-table .index-cell {
+  min-width: 2.75rem;
+  height: 2.1rem;
+  padding: 0 0.3rem;
+  text-align: center;
+  vertical-align: middle;
+  background: #fff;
+  border: 1px solid #dee2e6;
+  border-radius: 4px;
+}
+
+.index-table .index-answer {
+  padding: 0;
+}
+
+.index-answer button {
+  width: 100%;
+  height: 100%;
+  min-height: 2.1rem;
+  padding: 0 0.3rem;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.index-table .index-answer:hover {
+  background: #f1f5f9;
+}
+
+.index-table .index-used {
+  background: #dbeafe;
+  box-shadow: inset 0 0 0 2px #93b5f5;
+}
+
+.index-table .index-chosen,
+.index-table .index-chosen:hover {
+  background: #d1fae5;
+  box-shadow: inset 0 0 0 2px #34d399;
+}
+
+.index-explanation {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  line-height: 1.9;
+  background: #f8f9fa;
+  border: 1px solid #e2e4e9;
+  border-radius: 6px;
+}
+
+.index-explanation .index-reading {
+  margin: 0 0 0.5rem;
+}
+
+.index-letters {
+  font-style: italic;
+}
+
+.index-number {
+  font-weight: 600;
+  color: #1d4ed8;
+}
+
+.index-result {
+  color: #047857;
 }
