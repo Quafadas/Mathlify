@@ -149,6 +149,21 @@ object HomePage:
         cls := "home-card",
         div(
           slot := "header",
+          Icon()("table-cells"),
+          span(" Index Notation")
+        ),
+        p(
+          "Get a feel for formulas such as C_ik = sum_j A_ij B_jk. Write one, fill it with random numbers, and click any answer to see where it came from."
+        ),
+        Button()(
+          "Explore Notation",
+          onClick --> (_ => router.pushState(Page.Notation))
+        )
+      ),
+      Card(_.withHeader := true)(
+        cls := "home-card",
+        div(
+          slot := "header",
           Icon()("chart-line"),
           span(" Train a Neural Network")
         ),
