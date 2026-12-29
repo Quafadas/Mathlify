@@ -319,7 +319,7 @@ object ReverseADPage:
     // Compute reverse-mode result reactively. None while variables are still unset, Left if there is no gradient.
     val reverseOutcome: Signal[Option[Either[String, mathlify.ReverseDiff.ReverseResult]]] =
       asciiResult.combineWith(varMap.signal).map {
-        case (Left(_), _)        => Some(Left("the expression could not be parsed"))
+        case (Left(msg), _)      => Some(Left(msg))
         case (Right(expr), vars) =>
           val freeVars = mathlify.Evaluator.unboundVars(expr)
           val activeVars = vars.filter((k, _) => freeVars.contains(k))
@@ -360,8 +360,7 @@ object ReverseADPage:
           div(
             cls := "rendered-math",
             child <-- asciiResult.map(
-              _.map(mathlify.LaminarRenderer.render)
-                .getOrElse(Callout(_.variant := "danger")("Invalid expression"): HtmlElement)
+              _.fold(msg => Callout(_.variant := "danger")(msg): HtmlElement, mathlify.LaminarRenderer.render)
             )
           )
         ),

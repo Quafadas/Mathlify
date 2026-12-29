@@ -33,12 +33,7 @@ object ExpressionPage:
         div(
           cls := "rendered-math",
           child <-- asciiResult.map { s =>
-            s.map(mathlify.LaminarRenderer.render)
-              .getOrElse(
-                Callout(_.variant := "danger")(
-                  "Invalid expression"
-                ): HtmlElement
-              )
+            s.fold(msg => Callout(_.variant := "danger")(msg): HtmlElement, mathlify.LaminarRenderer.render)
           }
         )
       ),

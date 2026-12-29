@@ -1,6 +1,8 @@
 package mathlify
 
 import MathExpr.*
+import scala.util.boundary
+import scala.util.boundary.{break, Label}
 
 object AsciiMath:
 
@@ -20,13 +22,35 @@ object AsciiMath:
 
   // ── Public entry point ───────────────────────────────────────────────────
 
+  /** Parse all of the input, or explain which part can't be understood. */
   def translate(input: String): Either[String, MathExpr[Double]] =
-    val (exprs, _) = parseExpr(input.trim, rightbracket = false, depth = 0)
-    Right(exprs match
-      case Nil     => Symbol("")
-      case List(e) => e
-      case es      => ExprSeq(es))
+    boundary:
+      val (exprs, rest) = parseExpr(input.trim, rightbracket = false, depth = 0)
+      if skipWS(rest).nonEmpty then unexpected(rest)
+      end if
+      Right(exprs match
+        case Nil     => Symbol("")
+        case List(e) => e
+        case es      => ExprSeq(es))
   end translate
+
+  // ── Errors ───────────────────────────────────────────────────────────────
+
+  /** Where to go with an error. */
+  private type Failure = Label[Either[String, MathExpr[Double]]]
+
+  private def fail(message: String)(using Failure): Nothing = break(Left(message))
+
+  /** `rest` starts with something that can't be there. */
+  private def unexpected(rest: String)(using Failure): Nothing =
+    val s = skipWS(rest)
+    val symbol = getSymbol(s).fold(s.take(1))(_.input)
+    val hint = symbol match
+      case "^" => ". Use brackets for a power of a power, as in x^(y^z)"
+      case "_" => ". Write several subscripts together, as in x_ij"
+      case _   => ""
+    fail(s"Unexpected $symbol at \"$s\"$hint")
+  end unexpected
 
   // ── Grammar: E -> (I (/I)?)*  ─────────────────────────────────────────────
 
@@ -34,7 +58,7 @@ object AsciiMath:
       str: String,
       rightbracket: Boolean,
       depth: Int
-  ): (List[MathExpr[Double]], String) =
+  )(using Failure): (List[MathExpr[Double]], String) =
     var current = str
     var result = List.empty[MathExpr[Double]]
     var continue = true
@@ -56,7 +80,7 @@ object AsciiMath:
             if fracSym.exists(s => s.ttype == INFIX && s.input == "/") then
               val rest1 = skipWS(s1.substring(1))
               val (arg2Opt, rest2) = parseIexpr(rest1, depth)
-              val arg2 = arg2Opt.getOrElse(Operator("□"))
+              val arg2 = arg2Opt.getOrElse(fail("There is nothing after /"))
               result = result :+ Fraction(stripBrackets(node), stripBrackets(arg2))
               current = rest2
             else
@@ -72,7 +96,7 @@ object AsciiMath:
   // ── Grammar: I -> S (_ S (^ S)? | ^ S (_ S)?)?  ─────────────────────────
 
   /** An I expression, with a factorial sign if one follows. */
-  private def parseIexpr(str: String, depth: Int): (Option[MathExpr[Double]], String) =
+  private def parseIexpr(str: String, depth: Int)(using Failure): (Option[MathExpr[Double]], String) =
     val (nodeOpt, rest) = parseScripted(str, depth)
     val s = skipWS(rest)
     nodeOpt match
@@ -85,7 +109,7 @@ object AsciiMath:
   private def isFactorialSign(s: String): Boolean =
     s.startsWith("!") && !s.startsWith("!!") && getSymbol(s).isEmpty
 
-  private def parseScripted(str: String, depth: Int): (Option[MathExpr[Double]], String) =
+  private def parseScripted(str: String, depth: Int)(using Failure): (Option[MathExpr[Double]], String) =
     val sym1Opt = getSymbol(skipWS(str))
     val (nodeOpt, rest0) = parseSexpr(str, depth)
     nodeOpt match
@@ -96,7 +120,7 @@ object AsciiMath:
         sym match
           case Some(infix) if infix.ttype == INFIX && infix.input != "/" =>
             val rest1 = skipWS(s1.substring(infix.input.length))
-            val (arg, rest2) = if infix.input == "_" then parseSubscript(node, rest1, depth) else parseScript(rest1, depth)
+            val (arg, rest2) = if infix.input == "_" then parseSubscript(node, rest1, depth) else parseScript("^", rest1, depth)
             val isUO = sym1Opt.exists(s => s.ttype == UNDEROVER || s.ttype == UNARYUNDEROVER)
             if infix.input == "_" then
               // look ahead for optional ^
@@ -104,11 +128,18 @@ object AsciiMath:
               getSymbol(s2) match
                 case Some(sup) if sup.input == "^" =>
                   val rest3 = skipWS(s2.substring(1))
-                  val (arg2, rest4) = parseScript(rest3, depth)
+                  val (sup0, rest4) = parseScript("^", rest3, depth)
+                  // x_i^y_i: the base already has its subscript, so this one is y's
+                  val s3 = skipWS(rest4)
+                  val (arg2, rest5) =
+                    if getSymbol(s3).exists(_.input == "_") then
+                      val (sub, rest) = parseSubscript(sup0, skipWS(s3.substring(1)), depth)
+                      (Subscript(sup0, sub), rest)
+                    else (sup0, rest4)
                   val combined =
                     if isUO then SubSup(node, arg, arg2)
                     else SubSup(node, arg, arg2)
-                  (Some(combined), rest4)
+                  (Some(combined), rest5)
                 case _ =>
                   val combined =
                     if isUO then Under(node, arg)
@@ -139,9 +170,10 @@ object AsciiMath:
     end match
   end parseScripted
 
-  private def parseScript(str: String, depth: Int): (MathExpr[Double], String) =
+  /** What follows `^` or `_`, here called `sign`. */
+  private def parseScript(sign: String, str: String, depth: Int)(using Failure): (MathExpr[Double], String) =
     val (argOpt, rest) = parseSexpr(str, depth)
-    (stripBrackets(argOpt.getOrElse(Operator("□"))), rest)
+    (stripBrackets(argOpt.getOrElse(fail(s"There is nothing after $sign"))), rest)
   end parseScript
 
   // ── Runs of letters as subscripts ─────────────────────────────────────────
@@ -150,13 +182,13 @@ object AsciiMath:
     *
     * Operators such as `log_b x`, `lim_x y` and `sum_i x_i` keep the standard reading, except that `sum_(in)` is over i and n.
     */
-  private def parseSubscript(base: MathExpr[Double], str: String, depth: Int): (MathExpr[Double], String) =
+  private def parseSubscript(base: MathExpr[Double], str: String, depth: Int)(using Failure): (MathExpr[Double], String) =
     val letters = str.takeWhile(_.isLetter)
     val rest = str.substring(letters.length)
     val inBrackets = bracketedLetters(str)
-    if !takesIndices(base) && !(base == Operator("∑") && inBrackets.nonEmpty) then parseScript(str, depth)
+    if !takesIndices(base) && !(base == Operator("∑") && inBrackets.nonEmpty) then parseScript("_", str, depth)
     else if inBrackets.nonEmpty then (indices(inBrackets), str.substring(inBrackets.length + 2))
-    else if letters.isEmpty || isCommand(letters, rest) then parseScript(str, depth)
+    else if letters.isEmpty || isCommand(letters, rest) then parseScript("_", str, depth)
     else (indices(letters), rest)
     end if
   end parseSubscript
@@ -216,7 +248,7 @@ object AsciiMath:
 
   // ── Grammar: S -> atom | unary(S) | binary(S)(S) | (E) | text  ──────────
 
-  private def parseSexpr(str: String, depth: Int): (Option[MathExpr[Double]], String) =
+  private def parseSexpr(str: String, depth: Int)(using Failure): (Option[MathExpr[Double]], String) =
     val s = skipWS(str)
     if s.isEmpty then return (None, s)
     end if
@@ -254,13 +286,13 @@ object AsciiMath:
               case List(e) => e
               case es      => ExprSeq(es)
             val restAfterRB = skipWS(rest1)
-            val (rbOpt, rest2) = getSymbol(restAfterRB) match
+            val (rb, rest2) = getSymbol(restAfterRB) match
               case Some(rb) if rb.ttype == RIGHTBRACKET =>
-                (Some(rb), restAfterRB.substring(rb.input.length))
+                (rb, restAfterRB.substring(rb.input.length))
               case _ =>
-                (None, rest1)
+                if restAfterRB.isEmpty then fail(s"There is no closing bracket for \"$s\"") else unexpected(restAfterRB)
             val openStr = if sym.invisible then "" else sym.output
-            val closeStr = rbOpt.map(rb => if rb.invisible then "" else rb.output).getOrElse("")
+            val closeStr = if rb.invisible then "" else rb.output
             val finalNode =
               if openStr.isEmpty && closeStr.isEmpty then inner
               else
@@ -280,9 +312,9 @@ object AsciiMath:
             if closeChar != '\u0000' then
               val endIdx = rest0.indexOf(closeChar, startIdx)
               if endIdx >= startIdx then (Some(TextNode(rest0.substring(startIdx, endIdx))), rest0.substring(endIdx + 1))
-              else (Some(TextNode("")), rest0.substring(startIdx))
+              else fail(s"There is no closing bracket for \"$s\"")
               end if
-            else (Some(TextNode("")), rest0)
+            else fail(s"${sym.input} needs brackets around its text, as in ${sym.input}(words)")
             end if
 
           case UNARY | UNARYUNDEROVER if sym.func =>
@@ -292,18 +324,16 @@ object AsciiMath:
           case UNARY | UNARYUNDEROVER =>
             val (argOpt, rest1) = parseSexpr(rest0, depth)
             argOpt match
-              case None =>
-                val node = if sym.tag == "mi" then Symbol(sym.output) else Operator(sym.output)
-                (Some(node), rest0)
+              case None      => fail(s"${sym.input} needs something after it")
               case Some(arg) =>
                 (Some(buildUnary(sym, arg)), rest1)
             end match
 
           case BINARY =>
             val (arg1Opt, rest1) = parseSexpr(rest0, depth)
-            val arg1 = stripBrackets(arg1Opt.getOrElse(Symbol("")))
+            val arg1 = stripBrackets(arg1Opt.getOrElse(fail(s"${sym.input} needs two arguments, as in ${sym.input}(a)(b)")))
             val (arg2Opt, rest2) = parseSexpr(rest1, depth)
-            val arg2 = stripBrackets(arg2Opt.getOrElse(Symbol("")))
+            val arg2 = stripBrackets(arg2Opt.getOrElse(fail(s"${sym.input} needs two arguments, as in ${sym.input}(a)(b)")))
             (Some(buildBinary(sym, arg1, arg2)), rest2)
 
           case LEFTRIGHT =>

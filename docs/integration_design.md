@@ -23,6 +23,9 @@ The library is published under the `io.github.quafadas` organisation as `mathlif
 - Only Greek names and infinity are recognised among the letters. `X_mu` is X with μ, while `X_in` has the subscripts i and n, not ∈. For the subscripts m and u, write `X_(m u)`.
 - For a word, write `x_text(max)`. `x_max` has the subscripts m, a and x.
 - `log`, `lim`, `sum` and other operators keep the standard reading, as does `^`. The only exception is `sum_(in)`, which is over i and n.
+- In `x_i^y_i`, the second subscript is y's, as x already has one. In `x^y_i` it is x's, as in standard AsciiMath.
+
+Unlike standard AsciiMath, `translate` never leaves out or fills in anything: unbalanced brackets, `x^2^3`, or nothing after `^` are errors that say where the problem is.
 
 Both parsers produce the same `MathExpr[A]` AST.
 
