@@ -113,6 +113,7 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
         val position = from.zip(at).distinct.toMap
         val onDiagonal = from.zip(at).forall((axis, i) => position(axis) == i)
         if onDiagonal then a.array.data(a.array.offset + a.axes.zip(a.array.strides).map((axis, step) => position(axis) * step).sum) else 0.0
+        end if
       }
       Named(to, fromElements(shape, elements.toArray))
     end if

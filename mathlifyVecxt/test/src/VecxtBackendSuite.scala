@@ -19,6 +19,7 @@ class VecxtBackendSuite extends ScalaCheckSuite:
   private def toNDArray(t: Tensor[Double]): NDArray[Double] =
     val elements = TensorEvaluator.positions(t.shape.reverse).map(at => t(at.reverse.toVector)).toArray
     if t.shape.isEmpty then NDArray.scalar(elements(0)) else NDArray(elements, t.shape.toArray)
+    end if
   end toNDArray
 
   private def fromNDArray(a: NDArray[Double]): Tensor.Dense[Double] =
@@ -96,6 +97,7 @@ class VecxtBackendSuite extends ScalaCheckSuite:
             val tolerance = 1e-8 * (1 + expected.flatMap(_.values).map(_.abs).max)
             actual.zip(expected).forall((a, e) => close(a, e, tolerance)) :| s"vecxt $actual, reference $expected"
           case (v, r) => falsified :| s"vecxt $v, reference $r"
+        end match
       }
     }
   }
