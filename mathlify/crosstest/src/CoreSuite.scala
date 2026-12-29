@@ -23,7 +23,26 @@ class CoreSuite extends FunSuite:
   }
 
   test("both parsers elaborate to the same Core") {
-    List("-x^2", "x + 2 y", "2 sin(x) - y", "sqrt(x)", "x_1 * y", "2 (x + y)", "exp(-x)", "pi x", "2|x| - y", "|x||y|", "|x|^2", "norm(x + y)/2", "floor(x) ceil(y)").foreach { s =>
+    List(
+      "-x^2",
+      "x + 2 y",
+      "2 sin(x) - y",
+      "sqrt(x)",
+      "x_1 * y",
+      "2 (x + y)",
+      "exp(-x)",
+      "pi x",
+      "2|x| - y",
+      "|x||y|",
+      "|x|^2",
+      "norm(x + y)/2",
+      "sec(x)",
+      "ln(x) tanh(y)",
+      "log_2(x) + 1",
+      "2 log_3(x + y)",
+      "sgn(x)",
+      "floor(x) ceil(y)"
+    ).foreach { s =>
       assert(parsed(s).isRight, s"$s: ${parsed(s)}")
       assertEquals(ascii(s), parsed(s))
     }
@@ -61,6 +80,26 @@ class CoreSuite extends FunSuite:
       assertEquals(parsed(s), Right(Unary(op, x)), s)
       assertEquals(ascii(s), Right(Unary(op, x)), s)
     }
+  }
+
+  test("reciprocal functions and other bases reduce to existing operations") {
+    assertEquals(parsed("sec(x)"), Right(Binary(Div, Lit(1), Unary(UnaryOp.Cos, x))))
+    assertEquals(parsed("log_2(x)"), Right(Binary(Div, Unary(UnaryOp.Log, x), Unary(UnaryOp.Log, Lit(2)))))
+    assertEquals(parsed("ln(x)"), parsed("log(x)"))
+    assertEquals(parsed("asin(x)"), parsed("arcsin(x)"))
+  }
+
+  test("sinh, cosh and tanh have defaults, but inverse trig needs MathInverseTrig") {
+    import CoreSuite.{Vec, given}
+    val env = Map("x" -> Vec(0.5, -2, 800))
+    val expected = List(math.tanh(0.5), math.tanh(-2), 1.0)
+    parsed("tanh(x)").flatMap(lower(_, env)) match
+      case Right(Vec(vs*)) => vs.zip(expected).foreach((v, e) => assertEqualsDouble(v, e, 1e-12))
+      case Left(m)         => fail(m)
+    end match
+    assertClose(parsed("sinh(x)").flatMap(lower(_, Map("x" -> Vec(0.5)))).map(_.values.head), math.sinh(0.5))
+    assertClose(parsed("cosh(x)").flatMap(lower(_, Map("x" -> Vec(0.5)))).map(_.values.head), math.cosh(0.5))
+    assertEquals(parsed("arctan(x)").flatMap(lower(_, env)), Left("arctan is not supported for this type"))
   }
 
   test("mismatched delimiters are rejected") {
@@ -157,6 +196,7 @@ object CoreSuite:
     def abs(a: Vec): Vec = un("abs", math.abs)(a)
     def floor(a: Vec): Vec = un("floor", math.floor)(a)
     def ceil(a: Vec): Vec = un("ceil", math.ceil)(a)
+    def sign(a: Vec): Vec = un("sgn", math.signum)(a)
     override def norm(a: Vec): Vec = Vec(math.sqrt(a.values.map(v => v * v).sum))
     def fromDouble(d: Double): Vec = Vec(d)
     def un(name: String, f: Double => Double)(a: Vec): Vec = Vec(a.values.map(f)*)

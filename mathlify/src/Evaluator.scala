@@ -290,6 +290,8 @@ object Evaluator:
         case Numeric(a)   => Numeric(alg.negate(a))
         case e: EvalError => e
         case _            => EvalError("Unexpected partial result in Neg")
+    case FunctionCall(name, List(arg)) if UnaryOp.reciprocals.contains(name) =>
+      evalImpl(Div(Number(alg.one), FunctionCall(UnaryOp.reciprocals(name), List(arg))), env)
     case FunctionCall(name, args) =>
       args.map(a => evalImpl(a, env)) match
         case List(Numeric(a)) =>
@@ -399,7 +401,7 @@ object Evaluator:
             case (_, e: EvalError) => e
             case _                 => EvalError("Cannot divide")
           parseMulRest(combined, remaining)
-        case (head :: _) if !head.isInstanceOf[Operator] =>
+        case (head :: _) if !head.isInstanceOf[Operator] || AppliedFunction.unapply(items).isDefined =>
           val (rv, remaining) = parsePrimary(items)
           val combined = (left, rv) match
             case (Numeric(a), Numeric(b)) => Numeric(alg.times(a, b))
@@ -419,8 +421,8 @@ object Evaluator:
             case e: EvalError => e
             case _            => EvalError("Cannot negate")
           (negated, remaining)
-        case AppliedFunction(name, arg, rest) => (evalImpl(FunctionCall(name, List(arg)), env), rest)
-        case expr :: rest                     => (evalImpl(expr, env), rest)
+        case AppliedFunction(call, rest) => (evalImpl(call, env), rest)
+        case expr :: rest                => (evalImpl(expr, env), rest)
 
     val (result, remaining) = parseAdd(exprs)
     if remaining.nonEmpty then EvalError(s"Unexpected elements in ExprSeq: ${remaining.map(_.getClass.getSimpleName).mkString(", ")}")

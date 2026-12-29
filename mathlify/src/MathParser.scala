@@ -39,6 +39,12 @@ object MathParser:
   def sqrtExpr(using P[Any]): P[MathExpr[Double]] =
     P("sqrt" ~ "(" ~ expr ~ ")").map(arg => Root(None, arg))
 
+  /** `log_2(x)`. Without the brackets, `log_2` is a variable. */
+  def logBaseExpr(using P[Any]): P[MathExpr[Double]] =
+    P("log_" ~ braceOrAtom ~ "(" ~ expr ~ ")").map { case (base, arg) =>
+      ExprSeq(List(Subscript(Operator("log"), base), BracketGroup("(", ")", arg)))
+    }
+
   // `|` both opens and closes an absolute value. Where an operand is expected it always opens, so `||x| - 1|` nests.
   // After an operand it closes the enclosing bars if there are any (`inBars`), and otherwise starts an implicit
   // multiplication, as in `2|x|`. Hence `|x| y |z|` is `|x| * y * |z|`, as in AsciiMath.
@@ -71,7 +77,7 @@ object MathParser:
     }
 
   def atom(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
-    P(number | sqrtExpr | sumExpr(inBars) | integralExpr(inBars) | parenExpr | absExpr | funcCallOrSymbol)
+    P(number | sqrtExpr | logBaseExpr | sumExpr(inBars) | integralExpr(inBars) | parenExpr | absExpr | funcCallOrSymbol)
 
   def postfix(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
     P(atom(inBars) ~ ("_" ~ atom(inBars)).?).map {

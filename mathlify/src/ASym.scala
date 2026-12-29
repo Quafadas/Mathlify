@@ -280,6 +280,7 @@ val rawSymbols: List[AMSym] = List(
   AMSym("exp", "exp", "mo", UNARY, func = true),
   AMSym("log", "log", "mo", UNARY, func = true),
   AMSym("ln", "ln", "mo", UNARY, func = true),
+  AMSym("sgn", "sgn", "mo", UNARY, func = true), // not in AsciiMath
   AMSym("det", "det", "mo", UNARY, func = true),
   AMSym("dim", "dim", "mo", CONST),
   AMSym("mod", "mod", "mo", CONST),

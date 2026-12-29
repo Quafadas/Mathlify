@@ -19,9 +19,9 @@ object ForwardDiff:
   case class DiffResult(value: Double, partials: Map[String, Double])
 
   /** Create a MathTrig[Jet[Double]] for a specific number of infinitesimal dimensions. */
-  private def makeMathTrig(n: Int): MathPiecewise[Jet[Double]] =
+  private def makeMathTrig(n: Int): MathPiecewise[Jet[Double]] & MathInverseTrig[Jet[Double]] =
     given JetDim = JetDim(n)
-    new MathPiecewise[Jet[Double]]:
+    new MathPiecewise[Jet[Double]] with MathInverseTrig[Jet[Double]]:
       val zero: Jet[Double] = Jet.zero[Double]
       val one: Jet[Double] = Jet.one[Double]
       def fromLong(l: Long): Jet[Double] = Jet(l.toDouble)
@@ -58,15 +58,27 @@ object ForwardDiff:
       def log(a: Jet[Double]): Jet[Double] = spire.math.log(a)
       def sqrt(a: Jet[Double]): Jet[Double] = spire.math.sqrt(a)
 
-      // The slope is sign(a). At 0, where |a| has a kink, this uses the subgradient 0.
-      def abs(a: Jet[Double]): Jet[Double] =
-        val sign = scala.math.signum(a.real)
-        Jet(scala.math.abs(a.real), a.infinitesimal.map(_ * sign))
-      end abs
+      /** The chain rule: a function with the given value and slope at `a.real`. */
+      private def chain(a: Jet[Double], value: Double, slope: Double): Jet[Double] =
+        Jet(value, a.infinitesimal.map(_ * slope))
+
+      override def sinh(a: Jet[Double]): Jet[Double] = chain(a, scala.math.sinh(a.real), scala.math.cosh(a.real))
+      override def cosh(a: Jet[Double]): Jet[Double] = chain(a, scala.math.cosh(a.real), scala.math.sinh(a.real))
+      override def tanh(a: Jet[Double]): Jet[Double] =
+        val v = scala.math.tanh(a.real)
+        chain(a, v, 1.0 - v * v)
+      end tanh
+      def asin(a: Jet[Double]): Jet[Double] = chain(a, scala.math.asin(a.real), 1.0 / scala.math.sqrt(1.0 - a.real * a.real))
+      def acos(a: Jet[Double]): Jet[Double] = chain(a, scala.math.acos(a.real), -1.0 / scala.math.sqrt(1.0 - a.real * a.real))
+      def atan(a: Jet[Double]): Jet[Double] = chain(a, scala.math.atan(a.real), 1.0 / (1.0 + a.real * a.real))
+
+      // At 0, where |a| has a kink, this uses the subgradient 0
+      def abs(a: Jet[Double]): Jet[Double] = chain(a, scala.math.abs(a.real), scala.math.signum(a.real))
 
       // Never reached: liftToJet replaces or rejects these.
       def floor(a: Jet[Double]): Jet[Double] = throw UnsupportedOperationException("floor has no useful gradient")
       def ceil(a: Jet[Double]): Jet[Double] = throw UnsupportedOperationException("ceil has no useful gradient")
+      def sign(a: Jet[Double]): Jet[Double] = throw UnsupportedOperationException("sgn has no useful gradient")
     end new
   end makeMathTrig
 
@@ -147,9 +159,9 @@ object ForwardDiff:
     case Group(e)              => Group(liftToJet(e, dim))
     case ExprSeq(es)           =>
       def liftSeq(items: List[MathExpr[Double]]): List[MathExpr[Jet[Double]]] = items match
-        case AppliedFunction(name, arg, rest) => liftToJet(FunctionCall(name, List(arg)), dim) :: liftSeq(rest)
-        case item :: rest                     => liftToJet(item, dim) :: liftSeq(rest)
-        case Nil                              => Nil
+        case AppliedFunction(call, rest) => liftToJet(call, dim) :: liftSeq(rest)
+        case item :: rest                => liftToJet(item, dim) :: liftSeq(rest)
+        case Nil                         => Nil
       ExprSeq(liftSeq(es))
     case BracketGroup(o, c, e)          => BracketGroup(o, c, liftToJet(e, dim))
     case Superscript(b, s)              => Superscript(liftToJet(b, dim), liftToJet(s, dim))
