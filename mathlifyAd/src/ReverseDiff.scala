@@ -105,15 +105,17 @@ object ReverseDiff:
       case FunctionCall(name, List(arg)) => unaryFn(arg, name)
       case Fraction(n, d)                => binOp(n, d, Op.DivOp, _ / _, "÷")
       case Root(None, rad)               => unaryFn(rad, "sqrt")
-      case Root(Some(deg), rad)          =>
-        // nth root = rad ^ (1/deg)
+      // nth root = rad ^ (1/deg). The tape must hold the exponent actually used, 1/deg, because the reverse pass reads it from there.
+      case Root(Some(Number(d)), rad) =>
+        go(rad).map { ri =>
+          val inv = builder.add(Op.Const, 1.0 / d, Nil, (1.0 / d).toFmtString)
+          builder.add(Op.PowOp, math.pow(builder.result(ri).value, 1.0 / d), List(ri, inv), "root")
+        }
+      case Root(Some(deg), rad) =>
         for
           ri <- go(rad)
-          di <- go(deg)
-        yield
-          val rv = builder.result(ri).value
-          val dv = builder.result(di).value
-          builder.add(Op.PowOp, math.pow(rv, 1.0 / dv), List(ri, di), "root")
+          inv <- binOp(Number(1.0), deg, Op.DivOp, _ / _, "÷")
+        yield builder.add(Op.PowOp, math.pow(builder.result(ri).value, builder.result(inv).value), List(ri, inv), "root")
       case Group(inner)                                       => go(inner)
       case BracketGroup(o, c, _) if isMeaningfulBracket(o, c) => Left(s"Unsupported brackets: $o $c")
       case BracketGroup(_, _, inner)                          => go(inner)
