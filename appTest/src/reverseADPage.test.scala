@@ -113,6 +113,16 @@ class ReverseADPageTest extends PlaywrightTestBase:
     assert(error.count() == 0, "Expected the error to go away")
   }
 
+  test("an expression that can't be parsed shows why") {
+    openReverseADPage()
+    page.getByLabel("AsciiMath").fill("x^2^3")
+    val error = page.locator(".gradient-error")
+    error.waitFor()
+    val message = "Unexpected ^ at \"^3\""
+    assert(error.textContent().contains(message), s"Unexpected message: ${error.textContent()}")
+    assert(page.locator(".expression-card").textContent().contains(message), "Expected the message in place of the rendered expression")
+  }
+
   test("an unset variable still prompts for a value rather than showing an error") {
     openReverseADPage()
     page.getByLabel("AsciiMath").fill("x + z")

@@ -388,7 +388,7 @@ object AutoDiffPage:
   ): HtmlElement =
     val result = mathlify.AsciiMath.translate(exprAscii) match
       case Right(expr) => mathlify.ForwardDiff.differentiate(expr, env, wrt)
-      case Left(_)     => Left("Parse error")
+      case Left(msg)   => Left(msg)
 
     val (fValue, fDeriv) = result match
       case Right((v, d)) => (fmt(v), fmt(d))
@@ -449,8 +449,7 @@ object AutoDiffPage:
           div(
             cls := "rendered-math",
             child <-- asciiResult.map(
-              _.map(mathlify.LaminarRenderer.render)
-                .getOrElse(Callout(_.variant := "danger")("Invalid expression"): HtmlElement)
+              _.fold(msg => Callout(_.variant := "danger")(msg): HtmlElement, mathlify.LaminarRenderer.render)
             )
           )
         ),
