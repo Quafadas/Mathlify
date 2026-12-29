@@ -103,15 +103,17 @@ object MathParser:
   def mulOp(inBars: Boolean)(using P[Any]): P[(String, MathExpr[Double])] =
     P(
       ("*" | "/").! ~ negExpr(inBars) |
+        ("mod".! ~~ !CharIn("a-zA-Z0-9_")) ~ negExpr(inBars) |
         (&(implicitOperandStart(inBars)) ~ powExpr(inBars)).map("*" -> _)
     )
 
   def mulExpr(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
     P(negExpr(inBars) ~ mulOp(inBars).rep).map { case (head, ops) =>
       ops.foldLeft(head) {
-        case (acc, ("*", rhs)) => Mul(acc, rhs)
-        case (acc, ("/", rhs)) => Div(acc, rhs)
-        case (acc, _)          => acc
+        case (acc, ("*", rhs))   => Mul(acc, rhs)
+        case (acc, ("/", rhs))   => Div(acc, rhs)
+        case (acc, ("mod", rhs)) => FunctionCall("mod", List(acc, rhs))
+        case (acc, _)            => acc
       }
     }
 

@@ -248,10 +248,11 @@ object AsciiMath:
 
   // ── Matrix detection helpers ─────────────────────────────────────────────
 
-  private def splitRowByCols(row: MathExpr[Double]): List[MathExpr[Double]] =
+  /** Split at the top-level commas. */
+  private[mathlify] def splitRowByCols[A](row: MathExpr[A]): List[MathExpr[A]] =
     row match
       case ExprSeq(elems) =>
-        val (cols, last) = elems.foldLeft((List.empty[MathExpr[Double]], List.empty[MathExpr[Double]])) {
+        val (cols, last) = elems.foldLeft((List.empty[MathExpr[A]], List.empty[MathExpr[A]])) {
           case ((cols, current), Operator(",")) =>
             val cell = current match
               case List(single) => single

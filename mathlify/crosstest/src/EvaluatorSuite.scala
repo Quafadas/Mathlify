@@ -97,4 +97,51 @@ class EvaluatorSuite extends FunSuite:
     assertEquals(MathParser.parse("log_2").map(Evaluator.freeVars(_)), Right(Set("log_2")))
   }
 
+  test("min, max and mod, in both parsers") {
+    val env = Map("x" -> 7.5, "y" -> -2.0, "z" -> 3.0)
+    List[(String, Double)](
+      "min(x,y)" -> -2,
+      "max(x,y)" -> 7.5,
+      "min(x,y,z)" -> -2,
+      "max(y,z,x+1)" -> 8.5,
+      "max(min(x,z),y)" -> 3,
+      "2 min(x,z)" -> 6,
+      "mod(x,z)" -> 1.5,
+      "x mod z" -> 1.5,
+      "y mod z" -> 1,
+      "x mod y" -> -0.5,
+      "x mod -2" -> -0.5,
+      "6 mod z" -> 0,
+      "2x mod z" -> 0,
+      "1 + x mod z" -> 2.5,
+      "x mod (z + 1)" -> 3.5,
+      "x mod z * 2" -> 3,
+      "2 mod(x,z)" -> 3
+    ).foreach { (s, expected) =>
+      List(AsciiMath.translate(s), MathParser.parse(s)).foreach { parsed =>
+        parsed.map(Evaluator.eval(_, env)) match
+          case Right(Numeric(v)) => assertEqualsDouble(v, expected, 1e-12, s)
+          case other             => fail(s"$s: $other")
+        end match
+        assertEquals(parsed.map(Evaluator.freeVars(_)).map(_ -- env.keySet), Right(Set.empty[String]), s)
+      }
+    }
+  }
+
+  test("min, max and mod errors") {
+    List(
+      "min(x)" -> "Function min takes at least 2 arguments, got 1",
+      "mod(x,2,3)" -> "Function mod takes 2 arguments, got 3",
+      "x mod 0" -> "Division by zero"
+    ).foreach { (s, message) =>
+      List(AsciiMath.translate(s), MathParser.parse(s)).foreach { parsed =>
+        assertEquals(parsed.map(Evaluator.eval(_, Map("x" -> 1.0))), Right(EvalError(message)), s)
+      }
+    }
+  }
+
+  test("a name that starts with mod is still a variable") {
+    assertEquals(MathParser.parse("2 model").map(Evaluator.freeVars(_)), Right(Set("model")))
+  }
+
 end EvaluatorSuite

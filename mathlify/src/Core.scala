@@ -113,12 +113,58 @@ object Core:
       case Operator(f) if UnaryOp.isFunction(f) => Some(FunctionCall(f, List(arg)))
       case Symbol(f) if UnaryOp.isFunction(f)   => Some(FunctionCall(f, List(arg)))
       case Subscript(Operator("log"), base)     => Some(Div(FunctionCall("log", List(arg)), FunctionCall("log", List(base))))
+      case Operator(f)                          => namedBinary(f, arg)
+      case Symbol(f)                            => namedBinary(f, arg)
       case _                                    => None
+
+    // `x mod (y + 1)` is not a call
+    private def namedBinary[A](name: String, arg: MathExpr[A]): Option[MathExpr[A]] =
+      val args = AsciiMath.splitRowByCols(arg)
+      Option.when(BinaryOp.functions.contains(name) && (name != "mod" || args.size > 1))(FunctionCall(name, args))
+    end namedBinary
   end AppliedFunction
 
   enum BinaryOp:
     case Add, Sub, Mul, Div, Pow
+    case Min, Max, Mod // these need a MathPiecewise
+
+    /** Compute this operation in any algebra, or explain why the algebra can't. */
+    def applyTo[A](a: A, b: A)(using alg: MathTrig[A]): Either[String, A] =
+      def piecewise(f: MathPiecewise[A] => A): Either[String, A] = alg match
+        case p: MathPiecewise[A] => Right(f(p))
+        case _                   => Left(s"${toString.toLowerCase} is not supported for this type")
+      this match
+        case Add => Right(alg.plus(a, b))
+        case Sub => Right(alg.minus(a, b))
+        case Mul => Right(alg.times(a, b))
+        case Div => Right(alg.div(a, b))
+        case Pow => Right(alg.pow(a, b))
+        case Min => piecewise(_.min(a, b))
+        case Max => piecewise(_.max(a, b))
+        case Mod => piecewise(_.mod(a, b))
+      end match
+    end applyTo
   end BinaryOp
+
+  object BinaryOp:
+    /** Operations called by name, as in `min(x, y)`. `mod` can also be written between its arguments. */
+    val functions: Map[String, BinaryOp] = Map("min" -> Min, "max" -> Max, "mod" -> Mod)
+  end BinaryOp
+
+  /** Matches a call to `min`, `max` or `mod`, giving its two arguments. `min(a, b, c)` is `min(min(a, b), c)`. */
+  private[mathlify] object BinaryCall:
+    def unapply[A](expr: MathExpr[A]): Option[(BinaryOp, MathExpr[A], MathExpr[A])] = expr match
+      case FunctionCall(name, List(l, r))                              => BinaryOp.functions.get(name).map((_, l, r))
+      case FunctionCall(name @ ("min" | "max"), args) if args.size > 2 => Some((BinaryOp.functions(name), FunctionCall(name, args.init), args.last))
+      case _                                                           => None
+  end BinaryCall
+
+  /** Why a call that is neither a known function of one argument nor a [[BinaryCall]] is wrong. */
+  private[mathlify] def badCall(name: String, argCount: Int): String =
+    if name == "mod" then s"Function mod takes 2 arguments, got $argCount"
+    else if BinaryOp.functions.contains(name) then s"Function $name takes at least 2 arguments, got $argCount"
+    else if UnaryOp.isFunction(name) then s"Function $name takes 1 argument, got $argCount"
+    else s"Unsupported function: $name"
 
   import BinaryOp.{Add as AddOp, Div as DivOp, Mul as MulOp, Pow as PowOp, Sub as SubOp}
   import UnaryOp.{Neg as NegOp, Sqrt as SqrtOp}
@@ -175,7 +221,8 @@ object Core:
       yield Binary(PowOp, r, Binary(DivOp, Lit(1.0), n))
 
     case FunctionCall(name, List(arg)) => call(name, arg)
-    case FunctionCall(name, args)      => Left(s"Function $name takes 1 argument, got ${args.size}")
+    case BinaryCall(op, l, r)          => binary(op, l, r)
+    case FunctionCall(name, args)      => Left(badCall(name, args.size))
 
     case Subscript(base, sub)   => subscript(base, sub)
     case SubSup(base, sub, sup) =>
@@ -206,7 +253,7 @@ object Core:
       case Some(other) => call(other, arg).map(Binary(DivOp, Lit(1.0), _))
       case None        =>
         for
-          op <- UnaryOp.functions.get(name).toRight(s"Unknown function: $name")
+          op <- UnaryOp.functions.get(name).toRight(badCall(name, 1))
           a <- elaborate(arg)
         yield Unary(op, a)
 
@@ -241,6 +288,8 @@ object Core:
     def loop(acc: Core, rest: Items): Result[(Core, Items)] = rest match
       case Operator(s) :: tail if isTimes(s)     => primary(tail).flatMap((r, more) => loop(Binary(MulOp, acc, r), more))
       case Operator("/") :: tail                 => primary(tail).flatMap((r, more) => loop(Binary(DivOp, acc, r), more))
+      case AppliedFunction(e, tail)              => elaborate(e).flatMap(r => loop(Binary(MulOp, acc, r), tail))
+      case Operator("mod") :: tail               => primary(tail).flatMap((r, more) => loop(Binary(BinaryOp.Mod, acc, r), more))
       case Operator(s) :: _ if !startsOperand(s) => Right((acc, rest))
       case Nil                                   => Right((acc, rest))
       case _                                     => primary(rest).flatMap((r, more) => loop(Binary(MulOp, acc, r), more))
@@ -281,12 +330,8 @@ object Core:
         for
           a <- go(l)
           b <- go(r)
-        yield op match
-          case AddOp => alg.plus(a, b)
-          case SubOp => alg.minus(a, b)
-          case MulOp => alg.times(a, b)
-          case DivOp => alg.div(a, b)
-          case PowOp => alg.pow(a, b)
+          v <- op.applyTo(a, b)
+        yield v
 
     go(expr)
   end lower

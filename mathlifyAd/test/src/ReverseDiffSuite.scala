@@ -271,4 +271,15 @@ class ReverseDiffSuite extends FunSuite:
     assertGrad(gradExpr("sgn(-2) * x", Map("x" -> 5.0)), -5.0, Map("x" -> -1.0))
   }
 
+  test("reverse: min, max and mod") {
+    val env = Map("x" -> 7.5, "y" -> 2.0)
+    assertGrad(gradExpr("min(x,y)", env), 2.0, Map("x" -> 0.0, "y" -> 1.0))
+    assertGrad(gradExpr("max(x^2,y,3)", env), 56.25, Map("x" -> 15.0, "y" -> 0.0))
+    assertGrad(gradExpr("max(x,y)", Map("x" -> 2.0, "y" -> 2.0)), 2.0, Map("x" -> 0.5, "y" -> 0.5))
+    assertGrad(gradExpr("max(x,-x)", Map("x" -> 0.0)), 0.0, Map("x" -> 0.0)) // as for |x|
+    assertGrad(gradExpr("x mod y", env), 1.5, Map("x" -> 1.0, "y" -> -3.0))
+    assertGrad(gradExpr("-x mod y", env), 0.5, Map("x" -> -1.0, "y" -> 4.0))
+    assertEquals(gradExpr("x mod 0", env).left.toOption, Some("Division by zero"))
+  }
+
 end ReverseDiffSuite

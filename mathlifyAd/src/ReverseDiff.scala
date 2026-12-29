@@ -1,7 +1,7 @@
 package mathlify
 
 import MathExpr.*
-import Core.{AppliedFunction, UnaryOp}
+import Core.{AppliedFunction, BinaryCall, BinaryOp, UnaryOp}
 
 /** Reverse-mode (backpropagation) automatic differentiation.
   *
@@ -23,7 +23,7 @@ object ReverseDiff:
   enum Op:
     case Const // literal constant
     case Var(name: String) // input variable
-    case AddOp, SubOp, MulOp, DivOp, PowOp
+    case AddOp, SubOp, MulOp, DivOp, PowOp, MinOp, MaxOp, ModOp
     case Fn(function: UnaryOp) // negation, sin, log...
   end Op
 
@@ -100,13 +100,20 @@ object ReverseDiff:
           builder.add(Op.PowOp, math.pow(bv, ev), List(bi, ei), "pow")
       case Neg(inner) =>
         go(inner).flatMap(addFn(UnaryOp.Neg, _))
-      case StepFunction(name, arg)       => StepFunction.constant(name, arg).map(v => builder.add(Op.Const, v, Nil, v.toFmtString))
+      case StepFunction(name, arg) => StepFunction.constant(name, arg).map(v => builder.add(Op.Const, v, Nil, v.toFmtString))
+      case BinaryCall(op, l, r)    =>
+        for
+          li <- go(l)
+          ri <- go(r)
+          idx <- addBinaryCall(op, li, ri)
+        yield idx
       case FunctionCall(name, List(arg)) =>
         UnaryOp.reciprocals.get(name) match
           case Some(other) => binOp(Number(1.0), FunctionCall(other, List(arg)), Op.DivOp, _ / _, "÷")
           case None        => unaryFn(arg, name)
-      case Fraction(n, d)  => binOp(n, d, Op.DivOp, _ / _, "÷")
-      case Root(None, rad) => unaryFn(rad, "sqrt")
+      case FunctionCall(name, args) => Left(Core.badCall(name, args.size))
+      case Fraction(n, d)           => binOp(n, d, Op.DivOp, _ / _, "÷")
+      case Root(None, rad)          => unaryFn(rad, "sqrt")
       // nth root = rad ^ (1/deg). The tape must hold the exponent actually used, 1/deg, because the reverse pass reads it from there.
       case Root(Some(Number(d)), rad) =>
         go(rad).map { ri =>
@@ -156,13 +163,27 @@ object ReverseDiff:
 
     def unaryFn(arg: MathExpr[Double], name: String): Either[String, Int] =
       for
-        fn <- UnaryOp.functions.get(name).toRight(s"Unsupported function: $name")
+        fn <- UnaryOp.functions.get(name).toRight(Core.badCall(name, 1))
         i <- go(arg)
         idx <- addFn(fn, i)
       yield idx
 
     def addFn(fn: UnaryOp, arg: Int): Either[String, Int] =
       fn.applyTo(builder.result(arg).value).map(v => builder.add(Op.Fn(fn), v, List(arg), fn.name))
+
+    def addBinaryCall(op: BinaryOp, l: Int, r: Int): Either[String, Int] =
+      val (a, b) = (builder.result(l).value, builder.result(r).value)
+      val tapeOp = op match
+        case BinaryOp.Min => Right(Op.MinOp)
+        case BinaryOp.Max => Right(Op.MaxOp)
+        case BinaryOp.Mod => if b == 0 then Left("Division by zero") else Right(Op.ModOp)
+        case other        => Left(s"Unsupported function: $other")
+      for
+        o <- tapeOp
+        v <- op.applyTo(a, b)
+      yield builder.add(o, v, List(l, r), op.toString.toLowerCase)
+      end for
+    end addBinaryCall
 
     // ── ExprSeq handling (infix parsing with operator precedence) ─────────
 
@@ -218,6 +239,12 @@ object ReverseDiff:
             val idx = builder.add(Op.DivOp, lv / rv, List(left, ri), "÷")
             parseMulRest(idx, remaining)
           }
+        case Operator("mod") :: rest if AppliedFunction.unapply(items).isEmpty =>
+          for
+            (ri, remaining) <- parsePrimaryExpr(rest)
+            idx <- addBinaryCall(BinaryOp.Mod, left, ri)
+            result <- parseMulRest(idx, remaining)
+          yield result
         // Implicit multiplication: non-operator followed by parseable primary
         case (head :: _) if !head.isInstanceOf[Operator] || AppliedFunction.unapply(items).isDefined =>
           parsePrimaryExpr(items).flatMap { case (ri, remaining) =>
@@ -302,6 +329,22 @@ object ReverseDiff:
             if tape(ei).op != Op.Const then // Constant exponents have no gradient — they are not variables being differentiated
               pushAdj(steps, adjoints, ei, adj * powResult * math.log(bv), i, s"∂(aᵇ)/∂b = aᵇ·ln(a)")
             end if
+
+          case Op.MinOp | Op.MaxOp =>
+            // Passes the adjoint to the selected argument. Where they are equal, half to each, which is consistent with a slope of 0 for |a| at 0
+            val List(li, ri) = node.parents: @unchecked
+            val (lv, rv) = (tape(li).value, tape(ri).value)
+            val name = if node.op == Op.MinOp then "min" else "max"
+            val left = if lv == rv then 0.5 else if lv == node.value then 1.0 else 0.0
+            pushAdj(steps, adjoints, li, adj * left, i, s"∂$name(a,b)/∂a = ${left.toFmtString}")
+            pushAdj(steps, adjoints, ri, adj * (1.0 - left), i, s"∂$name(a,b)/∂b = ${(1.0 - left).toFmtString}")
+
+          case Op.ModOp =>
+            // a mod b = a - b * floor(a/b), where floor(a/b) is constant between jumps
+            val List(li, ri) = node.parents: @unchecked
+            val quotient = math.rint((tape(li).value - node.value) / tape(ri).value)
+            pushAdj(steps, adjoints, li, adj, i, "∂(a mod b)/∂a = 1")
+            pushAdj(steps, adjoints, ri, -adj * quotient, i, s"∂(a mod b)/∂b = −⌊a/b⌋ = ${(-quotient).toFmtString}")
 
           case Op.Fn(fn) =>
             val List(pi) = node.parents: @unchecked

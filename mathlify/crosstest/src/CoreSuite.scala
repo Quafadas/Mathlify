@@ -41,6 +41,11 @@ class CoreSuite extends FunSuite:
       "log_2(x) + 1",
       "2 log_3(x + y)",
       "sgn(x)",
+      "min(x, y)",
+      "2 max(x, y, 3) + 1",
+      "2 + x mod y",
+      "x mod (y + 1)",
+      "2 mod(x, y)",
       "floor(x) ceil(y)"
     ).foreach { s =>
       assert(parsed(s).isRight, s"$s: ${parsed(s)}")
@@ -197,6 +202,8 @@ object CoreSuite:
     def floor(a: Vec): Vec = un("floor", math.floor)(a)
     def ceil(a: Vec): Vec = un("ceil", math.ceil)(a)
     def sign(a: Vec): Vec = un("sgn", math.signum)(a)
+    def min(a: Vec, b: Vec): Vec = bin("min", math.min)(a, b)
+    def max(a: Vec, b: Vec): Vec = bin("max", math.max)(a, b)
     override def norm(a: Vec): Vec = Vec(math.sqrt(a.values.map(v => v * v).sum))
     def fromDouble(d: Double): Vec = Vec(d)
     def un(name: String, f: Double => Double)(a: Vec): Vec = Vec(a.values.map(f)*)

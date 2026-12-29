@@ -79,11 +79,11 @@ MathRing[A]   — zero, one, fromLong, fromDouble, plus, minus, times, negate
   └─ MathField[A]   — + div
        └─ MathPow[A]     — + pow
             └─ MathTrig[A]     — + sin, cos, tan, exp, log, sqrt, and sinh, cosh, tanh by default
-                 ├─ MathPiecewise[A]    — + abs, norm, floor, ceil, sgn (optional)
+                 ├─ MathPiecewise[A]    — + abs, norm, floor, ceil, sgn, min, max, mod (optional)
                  └─ MathInverseTrig[A]  — + arcsin, arccos, arctan (optional)
 ```
 
-A `given MathTrig[Double]` is provided out of the box. To evaluate over a custom numeric type, provide a `MathTrig[YourType]` instance. To support `|x|`, `norm`, `floor`, `ceil` and `sgn` as well, make it a `MathPiecewise[YourType]`, and for inverse trigonometric functions a `MathInverseTrig[YourType]`; otherwise they are reported as unsupported. Both AD modes differentiate `|x|` and scalar `norm` (slope `sign(x)`, and 0 at `x = 0`), but reject `floor`, `ceil` and `sgn` of anything containing a variable, because their gradient is 0 except where they jump. `log` is the natural logarithm, also written `ln`; `log_2(x)` gives other bases.
+A `given MathTrig[Double]` is provided out of the box. To evaluate over a custom numeric type, provide a `MathTrig[YourType]` instance. To support `|x|`, `norm`, `floor`, `ceil`, `sgn`, `min`, `max` and `mod` as well, make it a `MathPiecewise[YourType]`, and for inverse trigonometric functions a `MathInverseTrig[YourType]`; otherwise they are reported as unsupported. Both AD modes differentiate `|x|` and scalar `norm` (slope `sign(x)`, and 0 at `x = 0`), but reject `floor`, `ceil` and `sgn` of anything containing a variable, because their gradient is 0 except where they jump. `log` is the natural logarithm, also written `ln`; `log_2(x)` gives other bases. `min` and `max` take two or more arguments, and `x mod y` (or `mod(x, y)`) takes the sign of `y` and binds like multiplication.
 
 `MathShow[A]` controls display formatting (e.g. `3.0` renders as `"3"` for `Double`).
 
