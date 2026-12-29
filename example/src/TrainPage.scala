@@ -126,7 +126,7 @@ object TrainPage:
         Card(_.withHeader := true)(
           cls := "expression-card",
           div(slot := "header", span("Network")),
-          p("x_ij is input j of row i, and y_i is the answer for row i. Any other letter that no line defines is a parameter, which starts out random."),
+          p("x_ij is input j of row i, and y_i is the answer for row i. Any other name that no line defines is a parameter, which starts out random."),
           Textarea(_.label := "Lines", _.rows := 4)(
             cls := "train-network",
             value <-- inputs.signal.map(_.network).distinct,
@@ -210,7 +210,11 @@ object TrainPage:
           " Two lines are enough, but the first random start gets stuck at a loss of about 0.5. Choose a new random start and run it again, and it learns. In 1,000 random starts, about 1 in 20 got stuck with two units, and none with four. That is what the spare units are for."
         ),
         li(strong("Remove the hidden layer."), " The loss settles at 1.", pre(withoutHidden)),
-        li(strong("Add another layer."), " g takes the place of h in the prediction, and V and d are its parameters.", pre(withTwoHidden))
+        li(
+          strong("Add another layer."),
+          " Number the names to tell the layers apart: h1, W1 and b1 belong to the first layer, and h2, W2 and b2 to the second.",
+          pre(withTwoHidden)
+        )
       )
     )
   end explanation
@@ -220,9 +224,9 @@ object TrainPage:
       |L = sum_i (p_i - y_i)^2""".stripMargin
 
   private val withTwoHidden =
-    """h_ik = tanh(sum_j W_kj x_ij + b_k)
-      |g_im = tanh(sum_k V_mk h_ik + d_m)
-      |p_i = sum_m v_m g_im + c
+    """h1_ik = tanh(sum_j W1_kj x_ij + b1_k)
+      |h2_im = tanh(sum_k W2_mk h1_ik + b2_m)
+      |p_i = sum_m v_m h2_im + c
       |L = sum_i (p_i - y_i)^2""".stripMargin
 
   // ── Results ───────────────────────────────────────────────────────────────
@@ -300,7 +304,14 @@ object TrainPage:
         cls := "train-scroll",
         table(
           cls := "train-table train-predictions",
-          thead(tr((1 to data.inputs).map(j => th(s"x$j")), shown.map((name, _) => th(name)), prediction.map((name, _) => th(name)), th("y"))),
+          thead(
+            tr(
+              (1 to data.inputs).map(j => th(label(Training.Label("x", Some(j))))),
+              shown.map((name, _) => th(label(name))),
+              prediction.map((name, _) => th(label(name))),
+              th("y")
+            )
+          ),
           tbody(data.rows.zipWithIndex.take(maxRowsShown).map { (row, i) =>
             tr(
               row.init.map(v => td(plain(v))),
@@ -317,6 +328,8 @@ object TrainPage:
     )
   end rowTable
 
+  private def label(l: Training.Label): HtmlElement = span(IndexView.nameOf(l.name), l.position.map(k => sub(k.toString)))
+
   /** A number as it was pasted, such as 1 rather than 1.0. */
   private def plain(v: Double): String = if v.isWhole && v.abs < 1e9 then v.toLong.toString else v.toString
 
@@ -326,7 +339,7 @@ object TrainPage:
     div(
       cls := "train-parameter",
       dataAttr("parameter") := name,
-      span(cls := "train-parameter-name", name, indices.map(sub(_))),
+      span(cls := "train-parameter-name", IndexView.nameOf(name), indices.map(sub(_))),
       if shape.size <= 2 then table(cls := "train-table", tbody((0 until rows).map(r => tr((r until values.length by rows).map(at => td(fmt(values(at))))))))
       else span(s"${shape.mkString(" × ")} numbers")
     )

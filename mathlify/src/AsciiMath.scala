@@ -189,6 +189,7 @@ object AsciiMath:
     if !takesIndices(base) && !(base == Operator("∑") && inBrackets.nonEmpty) then parseScript("_", str, depth)
     else if inBrackets.nonEmpty then (indices(inBrackets), str.substring(inBrackets.length + 2))
     else if letters.isEmpty || isCommand(letters, rest) then parseScript("_", str, depth)
+    else if rest.headOption.exists(isDigit) then fail(s"An index can't contain a number, as in $letters${rest.takeWhile(isDigit)}. To multiply, put a space before the number")
     else (indices(letters), rest)
     end if
   end parseSubscript
@@ -267,6 +268,8 @@ object AsciiMath:
       case Some(sym) =>
         val rest0 = s.substring(sym.input.length)
         sym.ttype match
+
+          case CONST if sym.tag == "mi" && greek.contains(sym.input) => numbered(sym.output, rest0).fold(m => fail(m), (name, rest) => (Some(name), rest))
 
           case CONST =>
             val node = if sym.tag == "mi" then Symbol(sym.output) else Operator(sym.output)
@@ -357,10 +360,26 @@ object AsciiMath:
 
       case None =>
         getNumberOrChar(s) match
-          case Some((expr, rest)) => (Some(expr), rest)
-          case None               => (None, s)
+          case Some((Symbol(letter), rest)) => numbered(letter, rest).fold(m => fail(m), (name, rest) => (Some(name), rest))
+          case Some((expr, rest))           => (Some(expr), rest)
+          case None                         => (None, s)
     end match
   end parseSexpr
+
+  // ── Numbered names ────────────────────────────────────────────────────────
+
+  private def isDigit(c: Char): Boolean = c >= '0' && c <= '9'
+
+  /** A letter and any digits that directly follow it are one name, such as `W1`. Unlike standard AsciiMath, where that is W times 1. */
+  private def numbered(letter: String, rest: String): Either[String, (MathExpr[Double], String)] =
+    val digits = rest.takeWhile(isDigit)
+    val after = rest.substring(digits.length)
+    if digits.nonEmpty && after.startsWith(".") && after.drop(1).headOption.exists(isDigit) then
+      val number = digits + "." + after.drop(1).takeWhile(isDigit)
+      Left(s"$letter$number is not a name. To multiply, write $letter * $number")
+    else Right((Symbol(letter + digits), after))
+    end if
+  end numbered
 
   // ── Matrix detection helpers ─────────────────────────────────────────────
 

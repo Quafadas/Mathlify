@@ -36,12 +36,26 @@ object MathMLSerializer:
       )
     else compile(expr, path)
 
+  /** The number of a name such as `W1`. */
+  private def layer(number: String, path: String): String =
+    elem("mrow", path)(mo("(", s"$path.open"), elem("mn", s"$path.0")(number), mo(")", s"$path.close"))
+
   def compile[A](expr: MathExpr[A], path: String = "0")(using show: MathShow[A]): String =
     expr match
 
       case Number(v) =>
         val str = show.show(v)
         elem("mn", path)(escapeXml(str))
+
+      case Numbered(letters, number) =>
+        elem("msup", path)(elem("mi", s"$path.0")(escapeXml(letters)), layer(number, s"$path.1"))
+
+      case Subscript(Numbered(letters, number), sub) =>
+        elem("msubsup", path)(elem("mi", s"$path.0")(escapeXml(letters)), compile(sub, s"$path.1"), layer(number, s"$path.2"))
+
+      // A power goes outside the name, which already has something raised
+      case SubSup(base @ Numbered(_, _), sub, sup) =>
+        elem("msup", path)(elem("mrow", s"$path.0")(compile(Subscript(base, sub), s"$path.0.0")), compile(sup, s"$path.1"))
 
       case Symbol(n) =>
         elem("mi", path)(escapeXml(n))

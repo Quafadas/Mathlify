@@ -36,6 +36,22 @@ object MathMLCompiler:
       row
     else compile(expr, path)
 
+  private def text(tag: String, content: String, path: String): Element =
+    val e = elem(tag, path)
+    e.appendChild(dom.document.createTextNode(content))
+    e
+  end text
+
+  private def row(tag: String, path: String)(children: Element*): Element =
+    val e = elem(tag, path)
+    children.foreach(e.appendChild(_))
+    e
+  end row
+
+  /** The number of a name such as `W1`. */
+  private def layer(number: String, path: String): Element =
+    row("mrow", path)(moElem("(", s"$path.open"), text("mn", number, s"$path.0"), moElem(")", s"$path.close"))
+
   def compile[A](expr: MathExpr[A], path: String = "0")(using show: MathShow[A]): Element =
     expr match
 
@@ -44,6 +60,16 @@ object MathMLCompiler:
         val str = show.show(v)
         e.appendChild(dom.document.createTextNode(str))
         e
+
+      case Numbered(letters, number) =>
+        row("msup", path)(text("mi", letters, s"$path.0"), layer(number, s"$path.1"))
+
+      case Subscript(Numbered(letters, number), sub) =>
+        row("msubsup", path)(text("mi", letters, s"$path.0"), compile(sub, s"$path.1"), layer(number, s"$path.2"))
+
+      // A power goes outside the name, which already has something raised
+      case SubSup(base @ Numbered(_, _), sub, sup) =>
+        row("msup", path)(row("mrow", s"$path.0")(compile(Subscript(base, sub), s"$path.0.0")), compile(sup, s"$path.1"))
 
       case Symbol(n) =>
         val e = elem("mi", path)

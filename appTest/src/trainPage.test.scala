@@ -172,8 +172,9 @@ class TrainPageTest extends PlaywrightTestBase:
     assertThat(field("Size of m")).isVisible()
     assertThat(page.locator(".train-layer")).hasCount(4)
     field("Size of m").fill("3")
-    assertThat(page.locator("[data-parameter='V'] tr")).hasCount(3)
-    assertEquals(shape("V"), (3, 4))
+    assertThat(page.locator("[data-parameter='W2'] tr")).hasCount(3)
+    assertEquals(shape("W2"), (3, 4))
+    assertThat(page.locator("[data-layer='Layer 2'] .train-parameter-name").first()).hasText("W(2)mk")
     run()
     assert(loss < 0.01, loss)
   }

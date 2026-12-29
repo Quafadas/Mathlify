@@ -36,6 +36,9 @@ object Training:
     val lines: List[Line] = layers.map(_.line)
   end Problem
 
+  /** The name of a number, such as p, or the third number in h. */
+  case class Label(name: String, position: Option[Int] = None)
+
   /** @param losses
     *   the loss before the first step, and after each one
     * @param values
@@ -46,13 +49,13 @@ object Training:
     def steps: Int = losses.size - 1
 
     /** The results that have numbers for each row of data: the name of each number, and its value in every row. */
-    def perRow: List[List[(String, Vector[Double])]] =
+    def perRow: List[List[(Label, Vector[Double])]] =
       problem.layers.zip(values).dropRight(1).collect {
         case (Layer(line, _, _, Some(axis)), value) if value.ndim <= 2 =>
           val name = line.name.getOrElse("")
           val rows = 0 until value.shape(axis)
-          if value.ndim == 1 then List(name -> rows.map(value(_)).toVector)
-          else (0 until value.shape(1 - axis)).toList.map(k => s"$name${k + 1}" -> rows.map(i => if axis == 0 then value(i, k) else value(k, i)).toVector)
+          if value.ndim == 1 then List(Label(name) -> rows.map(value(_)).toVector)
+          else (0 until value.shape(1 - axis)).toList.map(k => Label(name, Some(k + 1)) -> rows.map(i => if axis == 0 then value(i, k) else value(k, i)).toVector)
           end if
       }
   end State

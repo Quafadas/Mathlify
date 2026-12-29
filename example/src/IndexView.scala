@@ -16,6 +16,14 @@ object IndexView:
       child <-- sheet.map(_.fold(message => div(cls := "index-error", role := "alert", message), worksheet))
     )
 
+  /** A name such as `W1` with its number raised, as in the typeset formula. */
+  def nameOf(name: String): HtmlElement =
+    val letters = name.takeWhile(_.isLetter)
+    val number = name.drop(letters.length)
+    if letters.nonEmpty && number.nonEmpty && number.forall(_.isDigit) then span(letters, sup(s"($number)")) else span(name)
+    end if
+  end nameOf
+
   /** The formula as typeset maths, one line at a time. */
   def typeset(text: Signal[String]): HtmlElement =
     div(
@@ -90,7 +98,7 @@ object IndexView:
     div(
       cls := "index-tensor",
       dataAttr("tensor") := name,
-      div(cls := "index-name", name, indices.map(sub(_))),
+      div(cls := "index-name", nameOf(name), indices.map(sub(_))),
       div(cls := "index-shape", if value.shape.isEmpty then "a number" else value.shape.mkString(" × ")),
       positions(outer).map(slice)
     )
@@ -114,7 +122,7 @@ object IndexView:
     }
     val equals = if exact(pieces) && result.isWhole then " = " else " ≈ "
 
-    val letters = pieces.map(write(_, " ")(e => span(e.name, subscript(e.position))))
+    val letters = pieces.map(write(_, " ")(e => span(nameOf(e.name), subscript(e.position))))
     val numbers = pieces.map(write(_, " × ")(e => span(cls := "index-number", if value(e) < 0 then s"(${show(value(e))})" else show(value(e)))))
     val summed = line.summed.map(name => name -> answer.sizes.collect { case (axis, n) if axis.name == name && axis.binder > 0 => n }.max)
 
@@ -125,8 +133,8 @@ object IndexView:
         else s"This is the cell where ${line.indices.zip(position).map((i, n) => s"$i = ${n + 1}").mkString(" and ")}.",
         summed.map((i, n) => s" The sum adds up one term for each $i from 1 to $n.")
       ),
-      div(cls := "index-letters", line.label, subscript(position), " = ", letters),
-      div(cls := "index-numbers", line.label, subscript(position), equals, numbers, equals, strong(cls := "index-result", show(result)))
+      div(cls := "index-letters", nameOf(line.label), subscript(position), " = ", letters),
+      div(cls := "index-numbers", nameOf(line.label), subscript(position), equals, numbers, equals, strong(cls := "index-result", show(result)))
     )
   end explain
 
