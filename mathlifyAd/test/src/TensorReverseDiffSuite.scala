@@ -130,4 +130,52 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
       }
     }
   }
+
+  // ── Several lines ─────────────────────────────────────────────────────────
+
+  private def lines(text: String): List[Line] = Line.parse(text).fold(fail(_), identity)
+
+  test("lines give the same gradient as one expression") {
+    val inOne = reverse("sum_i (sum_j A_ij tanh(x_j) - y_i)^2").fold(fail(_), identity)
+    val inThree = TensorReverseDiff.gradientLines(lines("h_j = tanh(x_j)\np_i = sum_m A_im h_m\nL = sum_i (p_i - y_i)^2"), env).fold(fail(_), identity)
+    assertEquals(inThree.value, inOne.value)
+    assertEquals(inThree.partials, inOne.partials)
+    assertEquals(inThree.values.map(_.shape), List(List(3), List(2), Nil))
+  }
+
+  test("a line that is used twice, or transposed") {
+    def partials(text: String) = TensorReverseDiff.gradientLines(lines(text), env).map(_.partials)
+    assertEquals(partials("h_i = x_i^2\ns = sum_i h_i + sum_i h_i^2"), reverse("sum_i x_i^2 + sum_i (x_i^2)^2").map(_.partials))
+    assertEquals(partials("T_ji = 3 A_ij\nsum_(ij) T_ij A_ji"), reverse("sum_(ij) 3 A_ij A_ij").map(_.partials))
+  }
+
+  test("a line that the last one does not depend on") {
+    val g = TensorReverseDiff.gradientLines(lines("h_i = floor(x_i)\nk^2"), env).fold(fail(_), identity)
+    assertEquals(g.partials, Map[String, Tensor[Double]]("x" -> Tensor.vector(0.0, 0.0, 0.0), "k" -> Tensor.scalar(4.0)))
+  }
+
+  test("mistakes in lines") {
+    def error(text: String, wrt: Option[Set[String]] = None) = TensorReverseDiff.gradientLines(lines(text), env, wrt = wrt).left.getOrElse(fail(s"$text should be an error"))
+    assertEquals(error("h_i = floor(x_i)\nsum_i h_i"), "Line 1: " + StepFunction.noGradient("floor"))
+    assertEquals(error("h_i = 2 x_i\nh_i"), "Line 2: Only a number can be differentiated, but the result has the indices (i). Sum over them first")
+    assertEquals(error("h_i = 2 x_i\nsum_i h_i", Some(Set("h"))), "h is not in the expression")
+  }
+
+  property("naming parts of a random expression does not change its gradient") {
+    val split = RandomTensorExpr.scalar.flatMap(expr => RandomTensorExpr.lines(expr).map(expr -> _))
+    forAll(split, RandomTensorExpr.env) { case ((expr, lines), env) =>
+      (lines.size > 1 && RandomTensorExpr.isRegular(expr, env)) ==> {
+        val sizes = RandomTensorExpr.sizes
+        val used = freeVars(expr).toSet
+        (TensorReverseDiff.gradientLines(lines, env, sizes), TensorReverseDiff.gradient(expr, env, sizes)) match
+          case (Right(a), Right(e)) =>
+            def flat(value: Tensor[Double], partials: Map[String, Tensor[Double]]) = values(value) ++ used.toVector.sorted.flatMap(name => values(partials(name)))
+            val (actual, expected) = (flat(a.value, a.partials), flat(e.value, e.partials))
+            val tolerance = 1e-8 * (1 + expected.map(_.abs).max)
+            actual.zip(expected).forall((p, q) => (p - q).abs <= tolerance) :| s"$lines gives $actual, not $expected"
+          case (a, e) => falsified :| s"$lines gives $a, not $e"
+        end match
+      }
+    }
+  }
 end TensorReverseDiffSuite

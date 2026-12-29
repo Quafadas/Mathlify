@@ -63,6 +63,38 @@ object TensorBackend:
       node <- trace(expr, env, extents)
     yield backend.write(node.value, axes)
 
+  /** The value of every line, each of which can use the ones before it. The axes are in the order of the left side.
+    *
+    * @param sizes
+    *   as in [[TensorEvaluator.eval]]. They apply to every line that has an index of that name.
+    */
+  def evalLines[In, T](lines: List[Line], env: Map[String, In], sizes: Map[String, Int] = Map.empty)(using TensorBackend[In, T]): Either[String, List[In]] =
+    traceLines(lines, env, sizes).map(_.map(_.result))
+
+  /** A computed line. */
+  private[mathlify] case class Step[In, T](line: Line, extents: Map[Axis, Int], node: Node[T], result: In)
+
+  private[mathlify] def traceLines[In, T](lines: List[Line], env: Map[String, In], sizes: Map[String, Int])(using
+      backend: TensorBackend[In, T]
+  ): Either[String, List[Step[In, T]]] =
+    def step(line: Line, env: Map[String, In]): Either[String, Step[In, T]] =
+      for
+        _ <- line.name.filter(env.contains).map(name => s"$name already has a value, so call the result something else").toLeft(())
+        extents <- TensorEvaluator.extents(line.expr, env.view.mapValues(backend.shape).toMap, sizes)
+        node <- trace(line.expr, env, extents)
+      yield Step(line, extents, node, backend.write(node.value, line.axes))
+
+    Line.check(lines).flatMap { _ =>
+      lines.zipWithIndex.foldLeft[Either[String, List[Step[In, T]]]](Right(Nil)) { case (acc, (line, n)) =>
+        for
+          done <- acc
+          known = env ++ done.flatMap(s => s.line.name.map(_ -> s.result))
+          next <- Line.within(n, lines.size)(step(line, known))
+        yield done :+ next
+      }
+    }
+  end traceLines
+
   /** Computes an expression, keeping the value of every part of it. */
   private[mathlify] def trace[In, T](expr: Core, env: Map[String, In], extents: Map[Axis, Int])(using backend: TensorBackend[In, T]): Either[String, Node[T]] =
     def go(e: Core): Either[String, Node[T]] = e match

@@ -117,6 +117,13 @@ class MathExprSpec extends AnyFunSuite:
     assert(mn.textContent.contains("."))
   }
 
+  test("MathMLCompiler and MathMLSerializer write numbered names in the same way") {
+    List("W1", "W1_kj", "W1_kj^2", "2 x1 + y_1").foreach { input =>
+      val expr = AsciiMath.translate(input).toOption.get
+      assert(MathMLCompiler.compile(expr).outerHTML == MathMLSerializer.compile(expr), input)
+    }
+  }
+
   test("MathML: Symbol produces mi element") {
     val node = MathMLCompiler.toMathML(Symbol("x"))
     val math = node.asInstanceOf[dom.Element]

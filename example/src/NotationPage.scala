@@ -21,6 +21,11 @@ object NotationPage:
     Example("Diagonal", "d_i = A_ii", "The same letter twice: only the cells where the row and column are equal."),
     Example("Many matrices at once", "C_nik = sum_j A_nij B_njk", "n is along for the ride: a separate matrix product for each n."),
     Example(
+      "Numbered names",
+      "h1_k = sum_j W1_kj x_j\nh2_m = sum_k W2_mk h1_k",
+      "A number straight after a letter is part of the name, so W1 and W2 are two different matrices."
+    ),
+    Example(
       "Neural network",
       "h_k = tanh(sum_j W_kj x_j + b_k)\np = sum_k v_k h_k + c",
       "Each line can use the answers above it. Click a cell of h to see the first layer, or p for the second.",
@@ -47,7 +52,7 @@ object NotationPage:
   end random
 
   private def evaluate(in: Inputs) =
-    IndexNotation.parse(in.formula).flatMap(IndexNotation.evaluate(_, Nil, Some(random(in)), i => in.sizes.getOrElse(i, defaultSize(i))))
+    mathlify.Line.parse(in.formula).flatMap(IndexNotation.evaluate(_, Nil, Some(random(in)), i => in.sizes.getOrElse(i, defaultSize(i))))
 
   def render(): HtmlElement =
     val inputs = Var(Inputs(examples.head.formula, Map.empty, whole = true, seed = 1))

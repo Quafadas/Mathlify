@@ -9,25 +9,26 @@ import vecxt.all.toArray
 /** Train a small neural network, written as a formula, on pasted data. */
 object TrainPage:
 
-  private case class Inputs(data: String, loss: String, prediction: String, sizes: Map[String, Int], seed: Int)
+  private case class Inputs(data: String, network: String, sizes: Map[String, Int], seed: Int)
 
   private val defaults = Inputs(
     data = "0, 0, 0\n0, 1, 1\n1, 0, 1\n1, 1, 0",
-    loss = "sum_i (sum_k v_k tanh(sum_j W_kj x_ij + b_k) + c - y_i)^2",
-    prediction = "sum_k v_k tanh(sum_j W_kj x_ij + b_k) + c",
+    network = """h_ik = tanh(sum_j W_kj x_ij + b_k)
+                |p_i = sum_k v_k h_ik + c
+                |L = sum_i (p_i - y_i)^2""".stripMargin,
     sizes = Map.empty,
     seed = 1
   )
 
   private val stepsPerRun = 2000
   private val maxRowsShown = 50
+  private val maxColumnsShown = 12
 
   private def start(in: Inputs): Either[String, State] =
     for
       data <- Training.parseData(in.data).left.map(m => s"Data: $m")
-      loss <- Training.parseFormula(in.loss).left.map(m => s"Loss: $m")
-      prediction <- Training.parseFormula(in.prediction).left.map(m => s"Prediction: $m")
-      state <- Training.start(data, loss, prediction, in.sizes, in.seed)
+      lines <- mathlify.Line.parse(in.network).left.map(m => s"Network: $m")
+      state <- Training.start(data, lines, in.sizes, in.seed).left.map(m => s"Network: $m")
     yield state
 
   private def fmt(v: Double): String =
@@ -81,8 +82,8 @@ object TrainPage:
       running.flatMapSwitch(if _ then EventStream.periodic(16) else EventStream.empty) --> (_ => runFrame()),
       h2("Train a neural network"),
       p(
-        "Paste some data, write a loss as a formula, and use its gradient to train the parameters. ",
-        "In the formula, x_ij is input j of row i and y_i is the answer for row i. Every other letter is a parameter, which starts out random."
+        "Paste some data, write a network one layer at a time, and train it. Each line gives a name to its result, which the lines below can use. ",
+        "The last line is the loss: a number that says how wrong the network is."
       ),
       div(
         cls := "cards-grid",
@@ -124,10 +125,14 @@ object TrainPage:
         ),
         Card(_.withHeader := true)(
           cls := "expression-card",
-          div(slot := "header", span("Formulas")),
-          formula("Loss", "train-loss", inputs.signal.map(_.loss).distinct, v => inputs.update(_.copy(loss = v))),
-          formula("Prediction for row i", "train-prediction", inputs.signal.map(_.prediction).distinct, v => inputs.update(_.copy(prediction = v))),
-          p(cls := "train-note", "Training only uses the loss. The prediction is for the table below, so if you change one, change the other to match.")
+          div(slot := "header", span("Network")),
+          p("x_ij is input j of row i, and y_i is the answer for row i. Any other name that no line defines is a parameter, which starts out random."),
+          Textarea(_.label := "Lines", _.rows := 4)(
+            cls := "train-network",
+            value <-- inputs.signal.map(_.network).distinct,
+            onInput.mapToValue --> (v => inputs.update(_.copy(network = v)))
+          ),
+          IndexView.typeset(inputs.signal.map(_.network).distinct)
         )
       ),
       child.maybe <-- state.signal
@@ -146,13 +151,6 @@ object TrainPage:
       onInput.mapToValue.map(_.toIntOption).collect { case Some(n) if n >= 1 && n <= 50 => n } --> (n => inputs.update(in => in.copy(sizes = in.sizes.updated(index, n))))
     )
 
-  private def formula(name: String, className: String, text: Signal[String], update: String => Unit): HtmlElement =
-    div(
-      cls := className,
-      Textarea(_.label := name, _.rows := 2)(value <-- text, onInput.mapToValue --> update),
-      div(cls := "rendered-math", child <-- text.map(mathlify.AsciiMath.translate(_).fold(_ => span("…"): HtmlElement, mathlify.LaminarRenderer.render)))
-    )
-
   // ── Explanation ───────────────────────────────────────────────────────────
 
   private def maths(ascii: String): HtmlElement =
@@ -164,7 +162,7 @@ object TrainPage:
     div(
       cls := "train-explanation",
       h2("What is the network doing?"),
-      p("This is about the network and data that the page starts with. Its prediction for one row is easier to read in two steps: four hidden units, and then one output."),
+      p("This is about the network and data that the page starts with. It has two layers: four hidden units, and then one output. For a single row, without the i, they are:"),
       div(cls := "rendered-math", maths("h_k = tanh(sum_j W_kj x_j + b_k)"), maths("p = sum_k v_k h_k + c")),
       h3("What each parameter is for"),
       div(
@@ -211,20 +209,25 @@ object TrainPage:
           strong("Set the size of k to 2."),
           " Two lines are enough, but the first random start gets stuck at a loss of about 0.5. Choose a new random start and run it again, and it learns. In 1,000 random starts, about 1 in 20 got stuck with two units, and none with four. That is what the spare units are for."
         ),
+        li(strong("Remove the hidden layer."), " The loss settles at 1.", pre(withoutHidden)),
         li(
-          strong("Remove the hidden layer."),
-          " Use ",
-          code(linearLoss),
-          " as the loss and ",
-          code(linearPrediction),
-          " as the prediction. The loss settles at 1."
+          strong("Add another layer."),
+          " Number the names to tell the layers apart: h1, W1 and b1 belong to the first layer, and h2, W2 and b2 to the second.",
+          pre(withTwoHidden)
         )
       )
     )
   end explanation
 
-  private val linearLoss = "sum_i (sum_j w_j x_ij + c - y_i)^2"
-  private val linearPrediction = "sum_j w_j x_ij + c"
+  private val withoutHidden =
+    """p_i = sum_j w_j x_ij + c
+      |L = sum_i (p_i - y_i)^2""".stripMargin
+
+  private val withTwoHidden =
+    """h1_ik = tanh(sum_j W1_kj x_ij + b1_k)
+      |h2_im = tanh(sum_k W2_mk h1_ik + b2_m)
+      |p_i = sum_m v_m h2_im + c
+      |L = sum_i (p_i - y_i)^2""".stripMargin
 
   // ── Results ───────────────────────────────────────────────────────────────
 
@@ -243,32 +246,89 @@ object TrainPage:
         LossChart.render(state.map(_.losses), fmt)
       ),
       Card(_.withHeader := true)(
-        div(slot := "header", span("Predictions")),
-        child <-- state.map(predictionTable)
+        cls := "expression-card",
+        div(slot := "header", span("Layers")),
+        // Only the numbers change while training
+        children <-- state.map(_.problem).distinct.map(problem => problem.layers.indices.toList.map(layer(problem, _, state)))
       ),
       Card(_.withHeader := true)(
-        div(slot := "header", span("Parameters")),
-        children <-- state.map(s => s.parameters.toList.sortBy(_._1).map((name, a) => parameter(name, s.problem.indices.get(name), a.shape.toList, a.toArray)))
+        cls := "expression-card",
+        div(slot := "header", span("What happens to each row")),
+        child <-- state.map(rowTable)
       )
     )
 
-  private def predictionTable(state: State): HtmlElement =
-    val data = state.problem.data
+  private def layer(problem: Training.Problem, n: Int, state: Signal[State]): HtmlElement =
+    val layer = problem.layers(n)
+    val isLoss = n == problem.layers.size - 1
+    val kind =
+      if isLoss then "Loss"
+      else if layer.trains.isEmpty then "Step"
+      else s"Layer ${problem.layers.take(n + 1).count(_.trains.nonEmpty)}"
+    val written = layer.line.name.map(name => name + (if layer.line.indices.isEmpty then "" else layer.line.indices.mkString("_", "", "")))
+
+    def describe(s: State): String =
+      val shape = s.values.lift(n).fold(List.empty[Int])(_.shape.toList)
+      val each = shape.zipWithIndex.collect { case (size, k) if !layer.rowAxis.contains(k) => size }
+      val numbers = if each.product == 1 then "One number" else s"${each.mkString(" × ")} numbers"
+      val count = layer.trains.flatMap(s.parameters.get).map(_.numel).sum
+      List(
+        Some(numbers + (if layer.rowAxis.isDefined then " for each row" else "")),
+        Option.when(layer.uses.nonEmpty)(s"made from ${layer.uses.mkString(" and ")}"),
+        Option.when(count > 0)(s"using $count ${if count == 1 then "parameter" else "parameters"}")
+      ).flatten.mkString(", ") + "."
+    end describe
+
     div(
-      cls := "train-scroll",
-      table(
-        cls := "train-table train-predictions",
-        thead(tr((1 to data.inputs).map(j => th(if data.inputs == 1 then "x" else s"x$j")), th("y"), th("prediction"))),
-        tbody(
-          data.rows
-            .zip(state.predictions)
-            .take(maxRowsShown)
-            .map((row, p) => tr(row.map(v => td(plain(v))), td(cls := "train-predicted", if p.abs < 0.001 then "0.000" else fmt(p))))
+      cls := "train-layer",
+      dataAttr("layer") := kind,
+      h3(kind, written.map(w => span(cls := "train-layer-name", maths(w)))),
+      p(cls := "train-note", child.text <-- state.map(describe)),
+      div(
+        cls := "train-parameters",
+        children <-- state.map(s => layer.trains.flatMap(name => s.parameters.get(name).map(a => parameter(name, problem.indices.get(name), a.shape.toList, a.toArray))))
+      )
+    )
+  end layer
+
+  /** Each row on its way through the network. The last result with one number for each row is the prediction. */
+  private def rowTable(state: State): HtmlElement =
+    val data = state.problem.data
+    val results = state.perRow
+    val prediction = results.lastOption.collect { case List(one) => one }
+    val hidden = (if prediction.isDefined then results.init else results).flatten
+    val shown = hidden.take(maxColumnsShown)
+    def number(v: Double) = if v.abs < 0.001 then "0.000" else fmt(v)
+    div(
+      div(
+        cls := "train-scroll",
+        table(
+          cls := "train-table train-predictions",
+          thead(
+            tr(
+              (1 to data.inputs).map(j => th(label(Training.Label("x", Some(j))))),
+              shown.map((name, _) => th(label(name))),
+              prediction.map((name, _) => th(label(name))),
+              th("y")
+            )
+          ),
+          tbody(data.rows.zipWithIndex.take(maxRowsShown).map { (row, i) =>
+            tr(
+              row.init.map(v => td(plain(v))),
+              shown.map((_, values) => td(cls := "train-hidden", number(values(i)))),
+              prediction.map((_, values) => td(cls := "train-predicted", number(values(i)))),
+              td(plain(row.last))
+            )
+          })
         )
       ),
+      Option.when(prediction.isEmpty)(p(cls := "train-note", "To see predictions here, give them a line of their own above the loss, such as p_i = …")),
+      Option.when(hidden.size > shown.size)(p(cls := "train-note", s"The first ${shown.size} of ${hidden.size} hidden numbers.")),
       Option.when(data.rows.size > maxRowsShown)(p(cls := "train-note", s"The first $maxRowsShown of ${data.rows.size} rows."))
     )
-  end predictionTable
+  end rowTable
+
+  private def label(l: Training.Label): HtmlElement = span(IndexView.nameOf(l.name), l.position.map(k => sub(k.toString)))
 
   /** A number as it was pasted, such as 1 rather than 1.0. */
   private def plain(v: Double): String = if v.isWhole && v.abs < 1e9 then v.toLong.toString else v.toString
@@ -279,7 +339,7 @@ object TrainPage:
     div(
       cls := "train-parameter",
       dataAttr("parameter") := name,
-      span(cls := "train-parameter-name", name, indices.map(sub(_))),
+      span(cls := "train-parameter-name", IndexView.nameOf(name), indices.map(sub(_))),
       if shape.size <= 2 then table(cls := "train-table", tbody((0 until rows).map(r => tr((r until values.length by rows).map(at => td(fmt(values(at))))))))
       else span(s"${shape.mkString(" × ")} numbers")
     )

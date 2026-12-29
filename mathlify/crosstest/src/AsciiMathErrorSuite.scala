@@ -37,6 +37,13 @@ class AsciiMathErrorSuite extends FunSuite:
     check("text hello", "text needs brackets around its text, as in text(words)")
   }
 
+  test("numbers that could be part of a name or multiply it") {
+    check("x1.5", "x1.5 is not a name. To multiply, write x * 1.5")
+    check("2 alpha10.25", "α10.25 is not a name. To multiply, write α * 10.25")
+    check("x_i2", "An index can't contain a number, as in i2. To multiply, put a space before the number")
+    check("W1_ij2 + 1", "An index can't contain a number, as in ij2. To multiply, put a space before the number")
+  }
+
   test("what is allowed") {
     List("", "()", "[0, 1)", "{(a),(b):}", "P(A | B)", "|x|", "|x", "a |b| c", "x = ", "+", "x!", "f", "dx", "x^(2^3)", "( a )").foreach { s =>
       assert(AsciiMath.translate(s).isRight, s"$s: ${AsciiMath.translate(s)}")

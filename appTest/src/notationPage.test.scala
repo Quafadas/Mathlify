@@ -113,6 +113,15 @@ class NotationPageTest extends PlaywrightTestBase:
     assertThat(tensor("W").locator(".index-used")).hasCount(4)
   }
 
+  test("a number after a letter is part of the name") {
+    openNotationPage()
+    button("Numbered names").click()
+    assertThat(letters).hasText("h(2)1 = W(2)11 h(1)1 + W(2)12 h(1)2")
+    assertThat(page.locator(".index-math msubsup")).hasCount(5)
+    assertThat(tensor("W2").locator(".index-used")).hasCount(2)
+    assertThat(tensor("h1").locator(".index-used")).hasCount(2)
+  }
+
   test("tensors with three axes are shown as several tables") {
     openNotationPage()
     button("Many matrices at once").click()
@@ -135,7 +144,7 @@ class NotationPageTest extends PlaywrightTestBase:
     check("p = h_1\nh_i = x_i + g_j", "Line 2: j is only on the right")
     check("p = sum_i h_i\nh_i = x_i", "Line 1: h is used before it is defined")
     check("h_i = x_i\nh_i = y_i", "Line 2: h is already defined")
-    check("", "Write a formula")
+    check("", "There is no formula")
     check("C_ik = sum_j A_ij B_jk + (", "")
     field("Formula").fill("sum_i x_i^2")
     assertThat(error).hasCount(0)

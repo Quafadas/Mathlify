@@ -254,7 +254,7 @@ object MatrixPage:
       for
         a <- a.left.map(e => s"Matrix A: $e")
         b <- b.left.map(e => s"Matrix B: $e")
-        lines <- IndexNotation.parse(text)
+        lines <- mathlify.Line.parse(text)
         sheet <- IndexNotation.evaluate(lines, List("A" -> tensor(a), "B" -> tensor(b)))
       yield sheet
     }

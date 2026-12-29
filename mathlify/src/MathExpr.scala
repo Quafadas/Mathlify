@@ -3,6 +3,16 @@ package mathlify
 sealed trait MathExpr[+A]
 
 object MathExpr:
+  /** Matches a numbered name, such as `W1`, giving its letters and its number. It is written with the number raised, in brackets. */
+  private[mathlify] object Numbered:
+    def unapply(e: MathExpr[Any]): Option[(String, String)] = e match
+      case Symbol(name) =>
+        val letters = name.takeWhile(_.isLetter)
+        val number = name.substring(letters.length)
+        Option.when(letters.nonEmpty && number.nonEmpty && number.forall(c => c >= '0' && c <= '9'))((letters, number))
+      case _ => None
+  end Numbered
+
   // Atoms
   case class Number[A](value: A) extends MathExpr[A]
   case class Symbol(name: String) extends MathExpr[Nothing]

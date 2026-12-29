@@ -23,6 +23,7 @@ The library is published under the `io.github.quafadas` organisation as `mathlif
 - Only Greek names and infinity are recognised among the letters. `X_mu` is X with μ, while `X_in` has the subscripts i and n, not ∈. For the subscripts m and u, write `X_(m u)`.
 - For a word, write `x_text(max)`. `x_max` has the subscripts m, a and x.
 - `log`, `lim`, `sum` and other operators keep the standard reading, as does `^`. The only exception is `sum_(in)`, which is over i and n.
+- **Numbered names:** a letter and the digits directly after it are one name, so `W1_kj` is an element of W1, shown as W⁽¹⁾ with the subscripts k and j. In standard AsciiMath, `x1` is x times 1: write `x * 1` or `x 1` for that. `x1` and `x_1` are different names, and `2x` is still a product. `x1.5` and `x_i2` are errors.
 - In `x_i^y_i`, the second subscript is y's, as x already has one. In `x^y_i` it is x's, as in standard AsciiMath.
 
 Unlike standard AsciiMath, `translate` never leaves out or fills in anything: unbalanced brackets, `x^2^3`, or nothing after `^` are errors that say where the problem is.
@@ -83,6 +84,7 @@ sealed trait EvalResult[+A]
 | **Evaluate with indices** | `TensorEvaluator.eval[A](expr, env, sizes, order)(using MathTrig[A])` | Computes an expression with indices for tensors with any type of element. A slow but simple reference. |
 | **Evaluate on a backend** | `TensorBackend.eval(expr, env, sizes, order)(using TensorBackend[In, T])` | The same with whole arrays. A backend implements the few operations in `TensorBackend`; `ReferenceBackend` is the simplest one. |
 | **Gradient with indices** | `TensorReverseDiff.gradient(expr, env, sizes, wrt)(using TensorBackend[In, T])` | In `mathlify-ad`. Reverse mode on any backend, for expressions whose result is a number. Gamma and factorials are not supported yet. |
+| **Several lines** | `Line.parse(text): Either[String, List[Line]]` | Named steps, such as `h_k = tanh(sum_j W_kj x_j)`, that later lines can use. Compute them with `TensorBackend.evalLines`, and differentiate the last one with `TensorReverseDiff.gradientLines`. |
 | **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. |
 
 For example, one step of training a neural network with one hidden layer, in the browser or on the JVM:
@@ -93,12 +95,16 @@ import mathlify.VecxtBackend.given
 import vecxt.all.*
 
 // x and y are the data, and the rest are parameters
-val loss = AsciiMath.translate("sum_i (sum_k v_k tanh(sum_j W_kj x_ij + b_k) + c - y_i)^2").flatMap(Core.elaborate(_))
+val network = Line.parse("""
+  h_ik = tanh(sum_j W_kj x_ij + b_k)
+  p_i = sum_k v_k h_ik + c
+  L = sum_i (p_i - y_i)^2
+""")
 
 def step(parameters: Map[String, NDArray[Double]], data: Map[String, NDArray[Double]]) =
   for
-    expr <- loss
-    g <- TensorReverseDiff.gradient(expr, parameters ++ data, wrt = Some(parameters.keySet))
+    lines <- network
+    g <- TensorReverseDiff.gradientLines(lines, parameters ++ data, wrt = Some(parameters.keySet))
   yield parameters.map((name, p) => name -> (p - g.partials(name) * 0.05))
 ```
 
@@ -120,6 +126,7 @@ The number of subscripts says what a variable is: `x` is a scalar, `x_i` a vecto
 - **Axes line up by name, never by size.** `A_ij + b_i` adds `b_i` to every element of row i, and nothing is stretched because its size is 1.
 - **Each sum has its own index.** A letter can be used by several separate sums, but not both in a sum and outside it: `sum_i x_i + y_i` is an error.
 - **Sizes are checked** once there are values. An index that no tensor has, like the j of `sum_(ij) x_i^2`, needs its size to be given.
+- **A line can have a name.** `C_ik = sum_j A_ij B_jk` defines C for the lines below it. Every index on the right must be summed over or be on the left, and the order on the left is the order of the axes. Indices belong to their line, so another can use `C_mn`. Each line is computed and differentiated once, however often it is used.
 - **Lookups are declared.** `Core.elaborate(expr, Set("sex"))` makes `slope_sex` the elements of `slope` at the positions in `sex`. Otherwise its subscripts are the indices s, e and x. `TensorEvaluator` does not support lookups yet.
 
 ### 2.4 Type Class Algebra

@@ -62,6 +62,46 @@ object RandomTensorExpr:
       Gen.zip(rest, Gen.listOfN(shape.product, Gen.choose(-2.0, 2.0))).map((env, values) => env.updated(name, Tensor.Dense(shape, values.toVector)))
     }
 
+  /** The same calculation in several lines, by giving names to random parts of the expression. The indices of a part can be in any order. */
+  def lines(expr: Core): Gen[List[Line]] =
+    def parts(e: Core): List[Core] = e match
+      case SumOver(_, body) => e :: parts(body)
+      case Unary(_, arg)    => e :: parts(arg)
+      case Binary(_, l, r)  => e :: parts(l) ::: parts(r)
+      case _                => Nil
+    def replace(e: Core, part: Core, by: Core): Core =
+      if e == part then by
+      else
+        e match
+          case SumOver(axis, body) => SumOver(axis, replace(body, part, by))
+          case Unary(op, arg)      => Unary(op, replace(arg, part, by))
+          case Binary(op, l, r)    => Binary(op, replace(l, part, by), replace(r, part, by))
+          case _                   => e
+    def free(e: Core, axes: Set[Axis]): Core = e match
+      case Indexed(base, own)  => Indexed(base, own.map(a => if axes.contains(a) then Axis(a.name) else a))
+      case SumOver(axis, body) => SumOver(axis, free(body, axes))
+      case Unary(op, arg)      => Unary(op, free(arg, axes))
+      case Binary(op, l, r)    => Binary(op, free(l, axes), free(r, axes))
+      case _                   => e
+
+    def go(lines: List[Line], count: Int): Gen[List[Line]] =
+      // Indices are told apart by number here, but by name on the left of a line
+      val possible = parts(lines.last.expr).filter(part => part != lines.last.expr && freeAxes(part).map(_.name).distinct.size == freeAxes(part).size)
+      if count == 0 || possible.isEmpty then Gen.const(lines)
+      else
+        for
+          part <- Gen.oneOf(possible)
+          axes <- Gen.oneOf(freeAxes(part).permutations.toList)
+          name = s"part$count"
+          use = if axes.isEmpty then Var(name) else Indexed(name, axes)
+          line = Line(Some(name), axes.map(_.name), free(part, axes.toSet))
+          all <- go(lines.init ::: List(line, Line(replace(lines.last.expr, part, use))), count - 1)
+        yield all
+      end if
+    end go
+    Gen.choose(1, 3).flatMap(go(List(Line(expr)), _))
+  end lines
+
   /** Every value of moderate size, and no operation at or very near a point where it has no derivative. */
   def isRegular(expr: Core, env: Env): Boolean =
     val away = 1e-2
