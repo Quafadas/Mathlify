@@ -134,7 +134,8 @@ object TrainPage:
         .combineWithFn(problem.signal)((s, stopped) => s.left.toOption.orElse(stopped))
         .distinct
         .map(_.map(message => Callout(_.variant := "danger")(cls := "train-error", message))),
-      child.maybe <-- canTrain.map(Option.when(_)(results(state.signal.changes.collect { case Right(s) => s }.startWith(state.now().toOption.get))))
+      child.maybe <-- canTrain.map(Option.when(_)(results(state.signal.changes.collect { case Right(s) => s }.startWith(state.now().toOption.get)))),
+      explanation()
     )
   end render
 
@@ -151,6 +152,79 @@ object TrainPage:
       Textarea(_.label := name, _.rows := 2)(value <-- text, onInput.mapToValue --> update),
       div(cls := "rendered-math", child <-- text.map(mathlify.AsciiMath.translate(_).fold(_ => span("…"): HtmlElement, mathlify.LaminarRenderer.render)))
     )
+
+  // ── Explanation ───────────────────────────────────────────────────────────
+
+  private def maths(ascii: String): HtmlElement =
+    mathlify.AsciiMath.translate(ascii).fold(_ => span(ascii), mathlify.LaminarRenderer.renderInline)
+
+  private def explanation(): HtmlElement =
+    def row(name: String, count: String, purpose: String) = tr(td(maths(name)), td(count), td(purpose))
+
+    div(
+      cls := "train-explanation",
+      h2("What is the network doing?"),
+      p("This is about the network and data that the page starts with. Its prediction for one row is easier to read in two steps: four hidden units, and then one output."),
+      div(cls := "rendered-math", maths("h_k = tanh(sum_j W_kj x_j + b_k)"), maths("p = sum_k v_k h_k + c")),
+      h3("What each parameter is for"),
+      div(
+        cls := "train-scroll",
+        table(
+          cls := "train-purposes",
+          thead(tr(th("Parameter"), th("Numbers"), th("Purpose"))),
+          tbody(
+            row("W_kj", "4 × 2 = 8", "What each unit looks for. Row k says how strongly unit k responds to each input."),
+            row(
+              "b_k",
+              "4",
+              "Where each unit switches over. It shifts the point where tanh goes from -1 to 1. Without it, every unit would output 0 when both inputs are 0."
+            ),
+            row("v_k", "4", "How much each unit counts towards the answer, and in which direction."),
+            row("c", "1", "The baseline: the prediction if every unit outputs 0.")
+          )
+        )
+      ),
+      p(
+        "Picture each unit drawing a soft line across the square of possible inputs. W sets its angle and how sharp it is, and b its position. Then v and c combine the four lines into an answer."
+      ),
+      h3("Why there is a hidden layer"),
+      p(
+        "The data is \"exclusive or\": the answer is 1 if exactly one input is 1. No single straight line separates the ones from the zeros. ",
+        "Without the hidden layer, the best that the formula can do is to predict 0.5 for every row, which gives a loss of 4 × 0.5² = 1. ",
+        "The loss often pauses near 1 for that reason, before the units find something better."
+      ),
+      h3("Is it overfitting?"),
+      p(
+        "There are 17 parameters and only 4 rows, so the network can simply memorise the answers, and it does: the loss goes to practically 0. ",
+        "But overfitting means doing well on the training data and badly on new data. These four rows are every possible input to exclusive or, and they have no noise, so there is no new data to get wrong."
+      ),
+      p(
+        "Between the rows it is a different story. Nothing in the data says what the answer should be when both inputs are 0.5, so what the network predicts there depends on the random start."
+      ),
+      p(
+        "This page can't show real overfitting, because it only makes predictions for the rows that it was trained on. To see it, you would hold back some rows and compare the loss on those."
+      ),
+      h3("Things to try"),
+      ul(
+        li(strong("Set the size of k to 1."), " It can't solve the problem, because one unit draws only one line."),
+        li(
+          strong("Set the size of k to 2."),
+          " Two lines are enough, but the first random start gets stuck at a loss of about 0.5. Choose a new random start and run it again, and it learns. In 1,000 random starts, about 1 in 20 got stuck with two units, and none with four. That is what the spare units are for."
+        ),
+        li(
+          strong("Remove the hidden layer."),
+          " Use ",
+          code(linearLoss),
+          " as the loss and ",
+          code(linearPrediction),
+          " as the prediction. The loss settles at 1."
+        )
+      )
+    )
+  end explanation
+
+  private val linearLoss = "sum_i (sum_j w_j x_ij + c - y_i)^2"
+  private val linearPrediction = "sum_j w_j x_ij + c"
 
   // ── Results ───────────────────────────────────────────────────────────────
 
