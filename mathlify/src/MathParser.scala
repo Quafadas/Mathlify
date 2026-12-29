@@ -68,23 +68,26 @@ object MathParser:
       case (base, None)      => base
     }
 
-  def negExpr(using P[Any]): P[MathExpr[Double]] =
-    P(("-" ~/ negExpr).map(Neg(_)) | postfix)
-
+  /** Exponentiation binds tighter than unary minus, so `-x^2` is `-(x^2)`. The exponent is itself a `negExpr`, which allows `x^-1` and makes `^` right-associative: `2^3^2` is
+    * `2^(3^2)`.
+    */
   def powExpr(using P[Any]): P[MathExpr[Double]] =
-    P(negExpr ~ ("^" ~ negExpr).?).map {
+    P(postfix ~ ("^" ~ negExpr).?).map {
       case (base, Some(exp)) => Pow(base, exp)
       case (base, None)      => base
     }
 
+  def negExpr(using P[Any]): P[MathExpr[Double]] =
+    P(("-" ~/ negExpr).map(Neg(_)) | powExpr)
+
   def mulOp(using P[Any]): P[(String, MathExpr[Double])] =
     P(
-      ("*" | "/").! ~ powExpr |
+      ("*" | "/").! ~ negExpr |
         (&(CharIn("a-zA-Z(")) ~ powExpr).map("*" -> _)
     )
 
   def mulExpr(using P[Any]): P[MathExpr[Double]] =
-    P(powExpr ~ mulOp.rep).map { case (head, ops) =>
+    P(negExpr ~ mulOp.rep).map { case (head, ops) =>
       ops.foldLeft(head) {
         case (acc, ("*", rhs)) => Mul(acc, rhs)
         case (acc, ("/", rhs)) => Div(acc, rhs)
