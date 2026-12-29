@@ -80,10 +80,14 @@ object MathParser:
     P(number | sqrtExpr | logBaseExpr | sumExpr(inBars) | integralExpr(inBars) | parenExpr | absExpr | funcCallOrSymbol)
 
   def postfix(inBars: Boolean)(using P[Any]): P[MathExpr[Double]] =
-    P(atom(inBars) ~ ("_" ~ atom(inBars)).?).map {
-      case (base, Some(sub)) => Subscript(base, sub)
-      case (base, None)      => base
+    P(atom(inBars) ~ ("_" ~ atom(inBars)).? ~ factorialSign.!.?).map { case (atom, sub, factorial) =>
+      val base = sub.fold(atom)(Subscript(atom, _))
+      if factorial.isDefined then ExprSeq(List(base, Operator("!"))) else base
+      end if
     }
+
+  // `n!!` is the double factorial, a different function
+  private def factorialSign(using P[Any]): P[Unit] = P("!" ~~ !CharIn("!="))
 
   /** Exponentiation binds tighter than unary minus, so `-x^2` is `-(x^2)`. The exponent is itself a `negExpr`, which allows `x^-1` and makes `^` right-associative: `2^3^2` is
     * `2^(3^2)`.

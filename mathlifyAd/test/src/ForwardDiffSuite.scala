@@ -259,4 +259,12 @@ class ForwardDiffSuite extends FunSuite:
     assertEquals(gradExpr("x mod 0", env).left.toOption, Some("Division by zero"))
   }
 
+  test("forward: factorial and gamma") {
+    val euler = 0.5772156649015329
+    assertGrad(gradExpr("n!", Map("n" -> 0.0)), 1.0, Map("n" -> -euler))
+    assertGrad(gradExpr("n!", Map("n" -> 3.0)), 6.0, Map("n" -> 6 * (1 + 0.5 + 1.0 / 3 - euler)))
+    assertGrad(gradExpr("x 3!", Map("x" -> 2.0)), 12.0, Map("x" -> 6.0))
+    assertGrad(gradExpr("Gamma(x^2)", Map("x" -> 1.0)), 1.0, Map("x" -> -2 * euler))
+  }
+
 end ForwardDiffSuite

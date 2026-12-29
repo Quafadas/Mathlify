@@ -19,9 +19,9 @@ object ForwardDiff:
   case class DiffResult(value: Double, partials: Map[String, Double])
 
   /** Create a MathTrig[Jet[Double]] for a specific number of infinitesimal dimensions. */
-  private def makeMathTrig(n: Int): MathPiecewise[Jet[Double]] & MathInverseTrig[Jet[Double]] =
+  private def makeMathTrig(n: Int): MathPiecewise[Jet[Double]] & MathInverseTrig[Jet[Double]] & MathGamma[Jet[Double]] =
     given JetDim = JetDim(n)
-    new MathPiecewise[Jet[Double]] with MathInverseTrig[Jet[Double]]:
+    new MathPiecewise[Jet[Double]] with MathInverseTrig[Jet[Double]] with MathGamma[Jet[Double]]:
       val zero: Jet[Double] = Jet.zero[Double]
       val one: Jet[Double] = Jet.one[Double]
       def fromLong(l: Long): Jet[Double] = Jet(l.toDouble)
@@ -71,6 +71,11 @@ object ForwardDiff:
       def asin(a: Jet[Double]): Jet[Double] = chain(a, scala.math.asin(a.real), 1.0 / scala.math.sqrt(1.0 - a.real * a.real))
       def acos(a: Jet[Double]): Jet[Double] = chain(a, scala.math.acos(a.real), -1.0 / scala.math.sqrt(1.0 - a.real * a.real))
       def atan(a: Jet[Double]): Jet[Double] = chain(a, scala.math.atan(a.real), 1.0 / (1.0 + a.real * a.real))
+
+      def gamma(a: Jet[Double]): Jet[Double] =
+        val v = SpecialFunctions.gamma(a.real)
+        chain(a, v, v * SpecialFunctions.digamma(a.real))
+      end gamma
 
       // At 0, where |a| has a kink, this uses the subgradient 0
       def abs(a: Jet[Double]): Jet[Double] = chain(a, scala.math.abs(a.real), scala.math.signum(a.real))

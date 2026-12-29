@@ -1,7 +1,7 @@
 package mathlify
 
 import MathExpr.*
-import Core.{AppliedFunction, BinaryCall, BinaryOp, UnaryOp}
+import Core.{AppliedFunction, BinaryCall, BinaryOp, Factorial, UnaryOp}
 
 /** Reverse-mode (backpropagation) automatic differentiation.
   *
@@ -143,6 +143,7 @@ object ReverseDiff:
           case Some(v) => Right(builder.add(Op.Var(key), v, Nil, key))
           case None    => Left(s"Unbound variable: $key")
         end match
+      case Factorial(arg) => unaryFn(Add(arg, Number(1.0)), "Gamma")
       case ExprSeq(exprs) => goExprSeq(exprs)
       case other          => Left(s"Unsupported node: ${other.getClass.getSimpleName}")
 
@@ -378,6 +379,9 @@ object ReverseDiff:
     case UnaryOp.Arctan =>
       val slope = 1.0 / (1.0 + a * a)
       (slope, s"∂arctan(a)/∂a = 1/(1+a²) = ${slope.toFmtString}")
+    case UnaryOp.Gamma =>
+      val slope = value * SpecialFunctions.digamma(a)
+      (slope, s"∂Γ(a)/∂a = Γ(a)·ψ(a) = ${slope.toFmtString}")
     case UnaryOp.Abs | UnaryOp.Norm => // the same for scalars. At 0, where |a| has a kink, this uses the subgradient 0
       (math.signum(a), s"∂|a|/∂a = sign(a) = ${math.signum(a).toFmtString}")
     // Never reached: StepFunction replaces or rejects these while the tape is built

@@ -47,6 +47,11 @@ trait MathInverseTrig[A] extends MathTrig[A]:
   def atan(a: A): A
 end MathInverseTrig
 
+/** Adds the gamma function, which also gives factorials: n! = Γ(n + 1). Optional, like [[MathPiecewise]]. */
+trait MathGamma[A] extends MathTrig[A]:
+  def gamma(a: A): A
+end MathGamma
+
 /** Adds absolute value, norm, floor, ceiling, sign, min, max and mod.
   *
   * Optional: with a plain [[MathTrig]], expressions using these operations are reported as unsupported.
@@ -69,7 +74,7 @@ trait MathPiecewise[A] extends MathTrig[A]:
 end MathPiecewise
 
 object MathTrig:
-  given MathPiecewise[Double] with MathInverseTrig[Double] with
+  given MathPiecewise[Double] with MathInverseTrig[Double] with MathGamma[Double] with
     val zero = 0.0
     val one = 1.0
     def fromLong(n: Long) = n.toDouble
@@ -97,6 +102,7 @@ object MathTrig:
       if r != 0 && (r < 0) != (b < 0) then r + b else r
       end if
     end mod
+    def gamma(a: Double) = SpecialFunctions.gamma(a)
     def asin(a: Double) = scala.math.asin(a)
     def acos(a: Double) = scala.math.acos(a)
     def atan(a: Double) = scala.math.atan(a)
