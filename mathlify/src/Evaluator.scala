@@ -1,7 +1,7 @@
 package mathlify
 
 import MathExpr.*
-import Core.{AppliedFunction, UnaryOp}
+import Core.{AppliedFunction, BinaryCall, BinaryOp, UnaryOp}
 import scala.math
 import scala.annotation.targetName
 
@@ -109,7 +109,11 @@ object Evaluator:
       foldedArgs match
         case List(Number(a)) =>
           UnaryOp.functions.get(name).flatMap(_.applyTo(a).toOption).fold(FunctionCall(name, foldedArgs))(Number(_))
-        case _ => FunctionCall(name, foldedArgs)
+        case _ =>
+          FunctionCall(name, foldedArgs) match
+            case BinaryCall(op, Number(a), Number(b)) if op != BinaryOp.Mod || b != 0 =>
+              op.applyTo(a, b).fold(_ => FunctionCall(name, foldedArgs), Number(_))
+            case call => call
       end match
     case Root(None, rad) =>
       foldConstants(rad) match
@@ -290,16 +294,17 @@ object Evaluator:
         case Numeric(a)   => Numeric(alg.negate(a))
         case e: EvalError => e
         case _            => EvalError("Unexpected partial result in Neg")
+    case BinaryCall(op, l, r)                                                => combine(op, evalImpl(l, env), evalImpl(r, env))
     case FunctionCall(name, List(arg)) if UnaryOp.reciprocals.contains(name) =>
       evalImpl(Div(Number(alg.one), FunctionCall(UnaryOp.reciprocals(name), List(arg))), env)
     case FunctionCall(name, args) =>
       args.map(a => evalImpl(a, env)) match
         case List(Numeric(a)) =>
-          UnaryOp.functions.get(name).toRight(s"Unsupported function: $name").flatMap(_.applyTo[A](a)) match
+          UnaryOp.functions.get(name).toRight(Core.badCall(name, 1)).flatMap(_.applyTo[A](a)) match
             case Right(v) => Numeric(v)
             case Left(m)  => EvalError(m)
         case List(e: EvalError) => e
-        case _                  => EvalError(s"Unsupported function call: $name")
+        case _                  => EvalError(Core.badCall(name, args.size))
     case Root(None, rad) =>
       evalImpl(rad, env) match
         case Numeric(a)   => Numeric(alg.sqrt(a))
@@ -342,6 +347,16 @@ object Evaluator:
     case other            => EvalError(s"Cannot evaluate: ${other.getClass.getSimpleName}")
 
   // ── Generic ExprSeq infix evaluator ──────────────────────────────────────
+
+  private def combine[A](op: BinaryOp, l: EvalResult[A], r: EvalResult[A])(using alg: MathTrig[A]): EvalResult[A] = (l, r) match
+    case (Numeric(_), Numeric(b)) if op == BinaryOp.Mod && b == alg.zero => EvalError("Division by zero")
+    case (Numeric(a), Numeric(b))                                        =>
+      op.applyTo(a, b) match
+        case Right(v) => Numeric(v)
+        case Left(m)  => EvalError(m)
+    case (e: EvalError, _) => e
+    case (_, e: EvalError) => e
+    case _                 => EvalError(s"Unexpected partial result in ${op.toString.toLowerCase}")
 
   private def evalInfixSeqImpl[A](
       exprs: List[MathExpr[A]],
@@ -401,6 +416,9 @@ object Evaluator:
             case (_, e: EvalError) => e
             case _                 => EvalError("Cannot divide")
           parseMulRest(combined, remaining)
+        case Operator("mod") :: rest if AppliedFunction.unapply(items).isEmpty =>
+          val (rv, remaining) = parsePrimary(rest)
+          parseMulRest(combine(BinaryOp.Mod, left, rv), remaining)
         case (head :: _) if !head.isInstanceOf[Operator] || AppliedFunction.unapply(items).isDefined =>
           val (rv, remaining) = parsePrimary(items)
           val combined = (left, rv) match

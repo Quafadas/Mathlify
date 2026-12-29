@@ -75,6 +75,21 @@ object ForwardDiff:
       // At 0, where |a| has a kink, this uses the subgradient 0
       def abs(a: Jet[Double]): Jet[Double] = chain(a, scala.math.abs(a.real), scala.math.signum(a.real))
 
+      // The slope of the selected argument. Where they are equal, the average, which is consistent with a slope of 0 for |a| at 0
+      private def select(a: Jet[Double], b: Jet[Double], first: Boolean): Jet[Double] =
+        if a.real == b.real then Jet(a.real, a.infinitesimal.zip(b.infinitesimal).map((x, y) => (x + y) / 2))
+        else if first then a
+        else b
+      def min(a: Jet[Double], b: Jet[Double]): Jet[Double] = select(a, b, a.real < b.real)
+      def max(a: Jet[Double], b: Jet[Double]): Jet[Double] = select(a, b, a.real > b.real)
+
+      // a mod b = a - b * floor(a/b), where floor(a/b) is constant between jumps
+      override def mod(a: Jet[Double], b: Jet[Double]): Jet[Double] =
+        val v = summon[MathPiecewise[Double]].mod(a.real, b.real)
+        val quotient = scala.math.rint((a.real - v) / b.real)
+        Jet(v, a.infinitesimal.zip(b.infinitesimal).map((x, y) => x - quotient * y))
+      end mod
+
       // Never reached: liftToJet replaces or rejects these.
       def floor(a: Jet[Double]): Jet[Double] = throw UnsupportedOperationException("floor has no useful gradient")
       def ceil(a: Jet[Double]): Jet[Double] = throw UnsupportedOperationException("ceil has no useful gradient")

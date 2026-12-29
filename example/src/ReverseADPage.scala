@@ -220,6 +220,9 @@ object ReverseADPage:
         case mathlify.ReverseDiff.Op.MulOp  => "×"
         case mathlify.ReverseDiff.Op.DivOp  => "÷"
         case mathlify.ReverseDiff.Op.PowOp  => "^"
+        case mathlify.ReverseDiff.Op.MinOp  => "min"
+        case mathlify.ReverseDiff.Op.MaxOp  => "max"
+        case mathlify.ReverseDiff.Op.ModOp  => "mod"
         case mathlify.ReverseDiff.Op.Fn(fn) =>
           fn match
             case mathlify.Core.UnaryOp.Neg                              => "−()"
@@ -553,6 +556,9 @@ object ReverseADPage:
               case mathlify.ReverseDiff.Op.MulOp  => "mul"
               case mathlify.ReverseDiff.Op.DivOp  => "div"
               case mathlify.ReverseDiff.Op.PowOp  => "pow"
+              case mathlify.ReverseDiff.Op.MinOp  => "min"
+              case mathlify.ReverseDiff.Op.MaxOp  => "max"
+              case mathlify.ReverseDiff.Op.ModOp  => "mod"
               case mathlify.ReverseDiff.Op.Fn(fn) => fn.name
             val adj = currentAdjoints(i)
             val adjStr = if backStepIdx == 0 && i != rr.tape.length - 1 then "—" else fmt(adj)

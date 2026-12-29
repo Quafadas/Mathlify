@@ -47,7 +47,7 @@ trait MathInverseTrig[A] extends MathTrig[A]:
   def atan(a: A): A
 end MathInverseTrig
 
-/** Adds absolute value, norm, floor, ceiling and sign.
+/** Adds absolute value, norm, floor, ceiling, sign, min, max and mod.
   *
   * Optional: with a plain [[MathTrig]], expressions using these operations are reported as unsupported.
   */
@@ -58,6 +58,11 @@ trait MathPiecewise[A] extends MathTrig[A]:
 
   /** -1, 0 or 1. */
   def sign(a: A): A
+  def min(a: A, b: A): A
+  def max(a: A, b: A): A
+
+  /** The remainder of floored division, which takes the sign of `b`: -1 mod 3 is 2. */
+  def mod(a: A, b: A): A = minus(a, times(b, floor(div(a, b))))
 
   /** For a scalar this is the absolute value. Override it for vectors and tensors. */
   def norm(a: A): A = abs(a)
@@ -85,6 +90,13 @@ object MathTrig:
     def floor(a: Double) = scala.math.floor(a)
     def ceil(a: Double) = scala.math.ceil(a)
     def sign(a: Double) = scala.math.signum(a)
+    def min(a: Double, b: Double) = scala.math.min(a, b)
+    def max(a: Double, b: Double) = scala.math.max(a, b)
+    override def mod(a: Double, b: Double) =
+      val r = a % b // exact, but takes the sign of a
+      if r != 0 && (r < 0) != (b < 0) then r + b else r
+      end if
+    end mod
     def asin(a: Double) = scala.math.asin(a)
     def acos(a: Double) = scala.math.acos(a)
     def atan(a: Double) = scala.math.atan(a)
