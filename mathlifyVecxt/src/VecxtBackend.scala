@@ -11,7 +11,8 @@ import vecxt.all.*
   * TensorReverseDiff.gradient(expr, Map("A" -> a, "x" -> x, "y" -> y))
   * }}}
   *
-  * Written to be simple rather than fast: arrays are expanded to the same shape before they are combined, and `sum_j A_ij B_jk` computes every product before adding them up.
+  * Written to be simple rather than fast: arrays are expanded to the same shape before they are combined. Only sums of products, such as `sum_j A_ij B_jk`, are treated specially,
+  * because computing every product first would need far more memory than the result.
   */
 object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
 
@@ -104,6 +105,65 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
     values.collectFirst { case Left(m) => m }.toLeft(stored(shape.toList, values.collect { case Right(v) => v }))
 
   def sum(a: Named, axis: Axis): Named = Named(a.axes.filterNot(_ == axis), a.array.sum(a.axes.indexOf(axis)))
+
+  def max(a: Named, axis: Axis): Named =
+    val size = a.array.shape(a.axes.indexOf(axis))
+    val rest = a.axes.filterNot(_ == axis)
+    val elements = arrange(a, axis :: rest, Map.empty).toArray
+    val shape = rest.map(other => a.array.shape(a.axes.indexOf(other)))
+    val largest = Array.fill(shape.product)(Double.NegativeInfinity)
+    for k <- largest.indices; i <- 0 until size do if elements(k * size + i) > largest(k) then largest(k) = elements(k * size + i)
+    end for
+    Named(rest, stored(shape, largest))
+  end max
+
+  /** As a product of two matrices: the rows of the first are everything that only `a` has, and the columns of the second everything that only `b` has. */
+  override def sumOfProducts(a: Named, b: Named, axes: List[Axis]): Option[Named] =
+    val (inner, along) = a.axes.filter(b.axes.contains).partition(axes.contains)
+    // With an axis that both have and that stays, it isn't one matrix product but many
+    if along.nonEmpty || !isFinite(a) || !isFinite(b) then None
+    else
+      val (l, r) = (sumAll(a, axes.filterNot(b.axes.contains)), sumAll(b, axes.filterNot(a.axes.contains)))
+      def sizes(of: Named, axes: List[Axis]) = axes.map(axis => of.array.shape(of.axes.indexOf(axis)))
+      val (rows, columns) = (l.axes.filterNot(inner.contains), r.axes.filterNot(inner.contains))
+      val shape = sizes(l, rows) ++ sizes(r, columns)
+      val elements = matrixProduct(
+        arrange(l, rows ++ inner, Map.empty).toArray,
+        arrange(r, inner ++ columns, Map.empty).toArray,
+        sizes(l, rows).product,
+        sizes(l, inner).product,
+        sizes(r, columns).product
+      )
+      Some(Named(rows ++ columns, stored(shape, elements)))
+    end if
+  end sumOfProducts
+
+  private def isFinite(a: Named): Boolean = a.array.toArray.forall(v => !v.isNaN && !v.isInfinite)
+
+  private def sumAll(a: Named, axes: List[Axis]): Named = axes.foldLeft(a)(sum)
+
+  /** All three matrices are stored a column at a time. Not vecxt's own product, because in the browser that needs another JavaScript library. */
+  private def matrixProduct(a: Array[Double], b: Array[Double], rows: Int, inner: Int, columns: Int): Array[Double] =
+    val c = new Array[Double](rows * columns)
+    var column = 0
+    while column < columns do
+      var k = 0
+      while k < inner do
+        val factor = b(column * inner + k)
+        // Worthwhile because data often has many zeros, with one column for each letter for example
+        if factor != 0 then
+          var row = 0
+          while row < rows do
+            c(column * rows + row) += factor * a(k * rows + row)
+            row += 1
+          end while
+        end if
+        k += 1
+      end while
+      column += 1
+    end while
+    c
+  end matrixProduct
 
   def repeat(a: Named, axis: Axis, size: Int): Named =
     val axes = a.axes :+ axis

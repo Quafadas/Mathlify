@@ -36,6 +36,15 @@ trait TensorBackend[In, T]:
   /** Add up along an axis that `a` has. */
   def sum(a: T, axis: Axis): T
 
+  /** The largest element along an axis that `a` has, or -∞ if there are none. */
+  def max(a: T, axis: Axis): T
+
+  /** `a * b` added up over `axes`, each of which `a` or `b` has, without computing every product first. This is for backends that have a matrix product.
+    *
+    * None if there is no better way than `binary` and `sum`. That has to be the answer if either has an infinite or NaN element, because gradients treat 0 times those specially.
+    */
+  def sumOfProducts(a: T, b: T, axes: List[Axis]): Option[T] = None
+
   /** Copies of `a` along an axis that it does not have. */
   def repeat(a: T, axis: Axis, size: Int): T
 
@@ -54,7 +63,19 @@ object TensorBackend:
   given reference[A](using MathTrig[A], MathCompare[A]): ReferenceBackend[A] = ReferenceBackend[A]
 
   /** A computed subexpression. Its axes are the free indices of `expr`, some of which `value` may lack if it is constant along them. */
-  private[mathlify] case class Node[T](expr: Core, axes: List[Axis], value: T, args: List[Node[T]])
+  private[mathlify] case class Node[T](expr: Core, axes: List[Axis], value: T, args: List[Node[T]], rule: Rule = Rule.Plain)
+
+  /** How a node was computed from its `args`. */
+  private[mathlify] enum Rule:
+    /** By the outermost operation of `expr`. */
+    case Plain
+
+    /** All at once, as the product of two arguments summed over `axes`. */
+    case SumOfProducts(axes: List[Axis])
+
+    /** As the logarithm of the sum of `e^z` over `axes`, where z is the only argument. */
+    case LogSumExp(axes: List[Axis])
+  end Rule
 
   /** Computes an expression with whole arrays. See [[TensorEvaluator.eval]], which gives the same results, for `sizes` and `order`. */
   def eval[In, T](expr: Core, env: Map[String, In], sizes: Map[String, Int] = Map.empty, order: Option[List[String]] = None)(using
@@ -100,16 +121,51 @@ object TensorBackend:
 
   /** Computes an expression, keeping the value of every part of it. */
   private[mathlify] def trace[In, T](expr: Core, env: Map[String, In], extents: Map[Axis, Int])(using backend: TensorBackend[In, T]): Either[String, Node[T]] =
+    /** The sums that `e` starts with, given the value of what they add up. */
+    def addUp(e: Core, body: Node[T]): Node[T] = e match
+      case SumOver(axis, inner) if e != body.expr =>
+        val arg = addUp(inner, body)
+        val all = if backend.axes(arg.value).contains(axis) then arg.value else backend.repeat(arg.value, axis, extents(axis))
+        Node(e, arg.axes.filterNot(_ == axis), backend.sum(all, axis), List(arg))
+      case _ => body
+
+    def logSumExp(e: Core, over: List[Axis], z: Node[T]): Either[String, Node[T]] =
+      val zero = backend.literal(0)
+      val all = over.filterNot(backend.axes(z.value).contains).foldLeft(z.value)((a, axis) => backend.repeat(a, axis, extents(axis)))
+      val largest = over.foldLeft(all)(backend.max)
+      for
+        // Infinities can't be taken out of the sum, and don't need to be
+        difference <- backend.binary(BinaryOp.Sub, largest, largest)
+        out = backend.ifEqual(difference, zero, largest, zero)
+        smaller <- backend.binary(BinaryOp.Sub, all, out)
+        exp <- backend.unary(UnaryOp.Exp, smaller)
+        log <- backend.unary(UnaryOp.Log, over.foldLeft(exp)(backend.sum))
+        value <- backend.binary(BinaryOp.Add, out, log)
+      yield Node(e, z.axes.filterNot(over.contains), value, List(z), Rule.LogSumExp(over))
+      end for
+    end logSumExp
+
     def go(e: Core): Either[String, Node[T]] = e match
-      case Lit(v)               => Right(Node(e, Nil, backend.literal(v), Nil))
-      case Var(name)            => Right(Node(e, Nil, backend.read(env(name), Nil), Nil))
-      case Indexed(base, axes)  => Right(Node(e, axes.distinct, backend.read(env(base), axes), Nil))
-      case SumOver(axis, inner) =>
-        go(inner).map { body =>
-          val all = if body.axes.contains(axis) then body.value else backend.repeat(body.value, axis, extents(axis))
-          Node(e, body.axes.filterNot(_ == axis), backend.sum(all, axis), List(body))
-        }
-      case Unary(op, arg) =>
+      case Lit(v)              => Right(Node(e, Nil, backend.literal(v), Nil))
+      case Var(name)           => Right(Node(e, Nil, backend.read(env(name), Nil), Nil))
+      case Indexed(base, axes) => Right(Node(e, axes.distinct, backend.read(env(base), axes), Nil))
+      case SumOver(_, _)       =>
+        val (over, body) = sums(e)
+        body match
+          case Binary(BinaryOp.Mul, l, r) =>
+            for
+              a <- go(l)
+              b <- go(r)
+              present = backend.axes(a.value) ++ backend.axes(b.value)
+              axes = (a.axes ++ b.axes).distinct
+              node <- Option.when(over.forall(present.contains))(over).flatMap(backend.sumOfProducts(a.value, b.value, _)) match
+                case Some(v) => Right(Node(e, axes.filterNot(over.contains), v, List(a, b), Rule.SumOfProducts(over)))
+                case None    => backend.binary(BinaryOp.Mul, a.value, b.value).map(v => addUp(e, Node(body, axes, v, List(a, b))))
+            yield node
+          case _ => go(body).map(addUp(e, _))
+        end match
+      case Softmax.LogSumExp(over, z) => go(z).flatMap(logSumExp(e, over, _))
+      case Unary(op, arg)             =>
         for
           a <- go(arg)
           v <- backend.unary(op, a.value)
@@ -121,8 +177,15 @@ object TensorBackend:
           v <- backend.binary(op, a.value, b.value)
         yield Node(e, (a.axes ++ b.axes).distinct, v, List(a, b))
       case Index(base, by) => Left(s"Looking up $base by $by is only supported by Core.lower")
-    go(expr)
+    go(Softmax.rewrite(expr))
   end trace
+
+  /** The axes of the sums that `expr` starts with, and what they add up. */
+  private def sums(expr: Core): (List[Axis], Core) = expr match
+    case SumOver(axis, body) =>
+      val (axes, inner) = sums(body)
+      (axis :: axes, inner)
+    case _ => (Nil, expr)
 end TensorBackend
 
 /** The simplest possible [[TensorBackend]], for elements of any type, to check others against. Slow. */
@@ -169,6 +232,13 @@ class ReferenceBackend[A](using alg: MathTrig[A], compare: MathCompare[A]) exten
     val size = a.extents.toMap.apply(axis)
     tabulate(a.extents.filterNot(_._1 == axis))(at => (0 until size).foldLeft(alg.zero)((total, i) => alg.plus(total, a.at(at.updated(axis, i)))))
   end sum
+
+  def max(a: Named[A], axis: Axis): Named[A] =
+    val size = a.extents.toMap.apply(axis)
+    tabulate(a.extents.filterNot(_._1 == axis)) { at =>
+      (0 until size).map(i => a.at(at.updated(axis, i))).foldLeft(alg.fromDouble(Double.NegativeInfinity))((m, v) => if compare.less(m, v) then v else m)
+    }
+  end max
 
   def repeat(a: Named[A], axis: Axis, size: Int): Named[A] = tabulate(a.extents :+ (axis -> size))(a.at)
 

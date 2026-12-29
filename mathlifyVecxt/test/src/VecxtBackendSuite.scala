@@ -76,6 +76,19 @@ class VecxtBackendSuite extends ScalaCheckSuite:
     }
   }
 
+  test("sums of products are matrix products, unless an element is infinite") {
+    val (i, j, k) = (Core.Axis("i"), Core.Axis("j"), Core.Axis("k"))
+    val a = VecxtBackend.read(toNDArray(env("A")), List(i, j))
+    val x = VecxtBackend.read(toNDArray(env("x")), List(j))
+    def product(b: VecxtBackend.Named, axes: Core.Axis*) =
+      VecxtBackend.sumOfProducts(a, b, axes.toList).map(c => fromNDArray(VecxtBackend.write(c, List(i, j, k).filter(c.axes.contains))))
+    assertEquals(product(x, j), Some(Tensor.vector(14.0, 32.0)))
+    assertEquals(product(x, i, j), Some(Tensor.scalar(46.0)))
+    assertEquals(product(VecxtBackend.read(toNDArray(env("A")), List(k, j)), j), Some(Tensor.matrix(Seq(14.0, 32.0), Seq(32.0, 77.0))))
+    assertEquals(product(x, i), None) // j stays, so this is not one matrix product
+    assertEquals(product(VecxtBackend.read(NDArray(Array(1.0, Double.PositiveInfinity, 0.0), Array(3)), List(j)), j), None)
+  }
+
   test("the result does not share its elements with an input") {
     val x = NDArray(Array(1.0, 2.0), Array(2))
     val result = TensorBackend.eval(core("x_i"), Map("x" -> x)).fold(fail(_), identity)

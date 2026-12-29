@@ -26,6 +26,10 @@ class TensorBackendSuite extends FunSuite:
       "A_ij x_j",
       "sum_i (sum_j A_ij x_j - y_i)^2",
       "x_i y_j",
+      "sum_j A_ij x_j",
+      "sum_(ij) A_ij y_i x_j",
+      "log(sum_i exp(z_i))",
+      "log(sum_i e^k + sum_j x_j)",
       "sum_i z_i",
       "sum_i k",
       "sum_i z_i^k",
@@ -40,6 +44,35 @@ class TensorBackendSuite extends FunSuite:
       val sizes = Map("l" -> 4) ++ Option.when(s == "sum_i k")("i" -> 3)
       assertEquals(core.flatMap(TensorBackend.eval(_, env, sizes)), core.flatMap(TensorEvaluator.eval(_, env, sizes)), s)
     }
+  }
+
+  test("softmax does not go out of range") {
+    val large: Map[String, Tensor[Double]] =
+      Map("z" -> Tensor.vector(1000.0, 1001.0), "s" -> Tensor.vector(1.0, 2.0, 3.0), "Z" -> Tensor.matrix(Seq(-1000.0, -1001.0), Seq(0.0, 800.0)))
+    def values(input: String) = AsciiMath.translate(input).flatMap(Core.elaborate).flatMap(TensorBackend.eval(_, large)).fold(fail(_), identity) match
+      case Tensor.Dense(_, values) => values.toList
+      case other                   => fail(other.toString)
+    def check(input: String)(expected: Double*)(using munit.Location) =
+      val actual = values(input)
+      assertEquals(actual.size, expected.size, input)
+      actual.zip(expected).foreach((a, e) => assertEqualsDouble(a, e, 1e-9, input))
+    end check
+    val log = math.log(1 + math.E)
+    check("log(sum_k e^(s_k))")(math.log(math.exp(1) + math.exp(2) + math.exp(3)))
+    check("log(sum_k e^(z_k))")(1000 + log)
+    check("log(sum_k exp(z_k))")(1000 + log)
+    check("e^(z_c) / (sum_k e^(z_k))")(math.exp(-log), math.exp(1 - log))
+    check("log(e^(z_c) / (sum_k e^(z_k)))")(-log, 1 - log)
+    check("log(sum_c e^(Z_ic))")(-1001 + log, 800)
+    check("log(sum_(ic) e^(Z_ic))")(800)
+    check("log(e^(Z_ic) / (sum_k e^(Z_ik)))")(1 - log, -log, -800, 0)
+    // infinities are left alone
+    val inf: Map[String, Tensor[Double]] =
+      Map("z" -> Tensor.vector(Double.NegativeInfinity, 0.0), "u" -> Tensor.vector(Double.NegativeInfinity), "v" -> Tensor.vector(Double.PositiveInfinity, 0.0))
+    def number(input: String) = AsciiMath.translate(input).flatMap(Core.elaborate).flatMap(TensorBackend.eval(_, inf)).map(_(Vector.empty))
+    assertEquals(number("log(sum_k e^(z_k))"), Right(0.0))
+    assertEquals(number("log(sum_k e^(u_k))"), Right(Double.NegativeInfinity))
+    assertEquals(number("log(sum_k e^(v_k))"), Right(Double.PositiveInfinity))
   }
 
   test("the order of the axes can be chosen") {
