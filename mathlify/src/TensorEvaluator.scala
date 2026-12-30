@@ -76,20 +76,29 @@ object TensorEvaluator:
 
     def go(e: Core, known: Known): Result[Known] = e match
       case Lit(_)              => Right(known)
-      case Var(name)           => shape(name, Nil).map(_ => known)
-      case Indexed(base, axes) =>
-        shape(base, axes).flatMap(shape => axes.zip(shape).foldLeft[Result[Known]](Right(known)) { case (acc, (axis, size)) => acc.flatMap(merge(_, axis, size, base)) })
+      case Var(name)           => shape(name, 0).map(_ => known)
+      case Indexed(base, axes) => along(base, axes, known)
+      case Lookup(base, at)    =>
+        shape(base, at.size).flatMap { shape =>
+          at.zip(shape).foldLeft[Result[Known]](Right(known)) {
+            case (acc, (Position.Along(axis), size))   => acc.flatMap(merge(_, axis, size, base))
+            case (acc, (Position.From(name, axes), _)) => acc.flatMap(along(name, axes, _))
+          }
+        }
       case SumOver(axis, body) =>
         go(body, known).flatMap(withGiven(_, axis)).flatMap(k => if k.contains(axis) then Right(k) else Left(s"The size of index ${axis.name} is not known, as no tensor has it"))
       case Index(base, by) => Left(s"Looking up $base by $by is only supported by Core.lower")
       case Unary(_, arg)   => go(arg, known)
       case Binary(_, l, r) => go(l, known).flatMap(go(r, _))
 
-    def shape(name: String, axes: List[Axis]): Result[List[Int]] =
+    def shape(name: String, count: Int): Result[List[Int]] =
       shapes.get(name).toRight(s"Unbound variable: $name").flatMap { shape =>
-        if shape.size == axes.size then Right(shape)
-        else Left(s"$name has ${plural(shape.size, "axis", "axes")} but is written with ${plural(axes.size, "index", "indices")}")
+        if shape.size == count then Right(shape)
+        else Left(s"$name has ${plural(shape.size, "axis", "axes")} but is written with ${plural(count, "index", "indices")}")
       }
+
+    def along(name: String, axes: List[Axis], known: Known): Result[Known] =
+      shape(name, axes.size).flatMap(shape => axes.zip(shape).foldLeft[Result[Known]](Right(known)) { case (acc, (axis, size)) => acc.flatMap(merge(_, axis, size, name)) })
 
     for
       _ <- sizes.find(_._2 < 0).map((name, size) => s"Index $name can't have size $size").toLeft(())
@@ -98,6 +107,15 @@ object TensorEvaluator:
     yield all.map { case (axis, (size, _)) => axis -> size }
     end for
   end extents
+
+  /** What is wrong with a number that should be a position on axis `k` of `base`, which has this size there. */
+  private[mathlify] def badPosition(value: String, from: String, base: String, k: Int, size: Int): String =
+    val allowed = if size == 0 then "there is nothing to look up" else if size == 1 then "the only position is 0" else s"the positions are the whole numbers from 0 to ${size - 1}"
+    s"$from contains $value, but on axis ${k + 1} of $base $allowed"
+  end badPosition
+
+  /** A number as people write it. In JS, 2.0 is already shown as 2. */
+  private[mathlify] def inWords(value: Any): String = value.toString.stripSuffix(".0")
 
   /** The axes of the result, in the order asked for. */
   private[mathlify] def resultAxes(expr: Core, order: Option[List[String]]): Result[List[Axis]] =
@@ -127,6 +145,18 @@ object TensorEvaluator:
       case Indexed(base, axes) =>
         val t = env(base)
         at => Right(t(axes.map(at).toVector))
+      case Lookup(base, places) =>
+        val t = env(base)
+        val finders = places.zip(t.shape).zipWithIndex.map {
+          case ((Position.Along(axis), _), _)         => (at: Map[Axis, Int]) => Right(at(axis))
+          case ((Position.From(name, axes), size), k) =>
+            // Any type of element can be compared with whole numbers, but not turned into one
+            val whole = Vector.tabulate(size)(i => alg.fromDouble(i))
+            (at: Map[Axis, Int]) =>
+              val value = env(name)(axes.map(at).toVector)
+              Some(whole.indexWhere(_ == value)).filter(_ >= 0).toRight(badPosition(inWords(value), name, base, k, size))
+        }
+        at => finders.foldLeft[Result[Vector[Int]]](Right(Vector.empty))((acc, find) => acc.flatMap(done => find(at).map(done :+ _))).map(t(_))
       case SumOver(axis, body) =>
         val f = go(body)
         at =>

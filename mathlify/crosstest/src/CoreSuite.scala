@@ -131,8 +131,33 @@ class CoreSuite extends FunSuite:
       "sum_ij x_ij / 2 + b" -> "j is an index here, so it can't also be a variable. To sum over i and j, write sum_(ij)",
       "sum_ijk x_ijk" -> "j is an index here, so it can't also be a variable. To sum over i, j and k, write sum_(ijk)",
       "j sum_i x_ij" -> "j is an index here, so it can't also be a variable",
-      "x_(i+1)" -> "Only a variable can be subscripted, and only by a whole number or by indices"
+      "x_(i+1)" -> "Only a variable can be subscripted, and only by a whole number, by indices, or by positions from another variable, as in p_[i, t_i]"
     ).foreach((s, message) => assertEquals(ascii(s), Left(message), s))
+  }
+
+  test("a subscript with a subscript is a lookup") {
+    val i = Axis("i")
+    val row = Lookup("p", List(Position.Along(i), Position.From("t", List(i))))
+    List("p_[i, t_i]", "p_(i, t_i)", "p_(i t_i)", "p_{i, t_i}").foreach(s => assertEquals(ascii(s), Right(row), s))
+    assertEquals(ascii("p_[i, t_i]^2"), Right(Binary(BinaryOp.Pow, row, Lit(2))))
+    assertEquals(ascii("C_[x_(i j), k]").map(Core.freeAxes(_).map(_.name)), Right(List("i", "j", "k")))
+    assertEquals(ascii("C_[x_1, k]"), Right(Lookup("C", List(Position.From("x_1", Nil), Position.Along(Axis("k"))))))
+    assertEquals(ascii("p_[i]"), ascii("p_i"))
+    assertEquals(ascii("sum_i p_[i, t_i]").map(Core.freeAxes), Right(Nil))
+    assertEquals(ascii("p_[i, t_i] + t_i").map(e => (Core.freeVars(e), Core.positions(e))), Right((List("p", "t"), List("t"))))
+  }
+
+  test("lookups that can't be understood") {
+    List(
+      "p[i, t_i]" -> "To look up elements of p, put an underscore before the bracket: p_[...]",
+      "2 p[i, t_i]" -> "To look up elements of p, put an underscore before the bracket: p_[...]",
+      "p_[i, t_[x_i]]" -> "A position can't be looked up itself. Give it a name on a line of its own first",
+      "p_[i, t_i] + p_i" -> "p has 2 indices in one place and 1 index in another",
+      "p_[i, t_i] + t" -> "t has 0 indices in one place and 1 index in another",
+      "p_[i, t_i + 1]" -> "Only a variable can be subscripted, and only by a whole number, by indices, or by positions from another variable, as in p_[i, t_i]"
+    ).foreach((s, message) => assertEquals(ascii(s), Left(message), s))
+    // Square brackets still group things
+    assertEquals(ascii("a[b + c]"), ascii("a * (b + c)"))
   }
 
   test("sums that can't be understood are rejected") {

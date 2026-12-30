@@ -51,9 +51,16 @@ object IndexNotation:
     case Core.Var(name)           => List(name -> Nil)
     case Core.Indexed(base, axes) => List(base -> axes)
     case Core.SumOver(_, body)    => uses(body)
-    case Core.Index(_, _)         => Nil
-    case Core.Unary(_, arg)       => uses(arg)
-    case Core.Binary(_, l, r)     => uses(l) ++ uses(r)
+    // Everything that t is a position in has the same size there, as if t were an index
+    case Core.Lookup(base, at) =>
+      val axes = at.map {
+        case Core.Position.Along(axis)   => axis
+        case Core.Position.From(name, _) => Axis(name, -1)
+      }
+      (base -> axes) :: at.collect { case Core.Position.From(name, own) => name -> own }
+    case Core.Index(_, _)     => Nil
+    case Core.Unary(_, arg)   => uses(arg)
+    case Core.Binary(_, l, r) => uses(l) ++ uses(r)
 
   /** The same for several lines. An index only means the same thing within its line, so each comes with the number of the line. */
   def uses(lines: List[Line]): List[(String, List[(Int, Axis)])] = lines.zipWithIndex.flatMap { (line, n) =>
@@ -189,6 +196,7 @@ object IndexNotation:
         case Core.Var(name)           => (List(Element(name, Nil)), atom)
         case Core.Indexed(name, axes) => (List(Element(name, axes.map(at))), atom)
         case Core.Index(name, by)     => (List(Text(s"${name}_$by")), atom)
+        case Core.Lookup(_, _)        => (List(Text(AsciiMathSerializer.write(e))), atom)
         case Core.SumOver(axis, body) =>
           val terms = (0 until sizes(axis)).toList.map(n => go(body, at.updated(axis, n)))
           terms match

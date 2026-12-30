@@ -51,7 +51,9 @@ object TensorReverseDiff:
       backend: TensorBackend[In, T]
   ): Either[String, LinesGradient[In]] =
     val used = Line.freeVars(lines)
-    val variables = wrt.fold(used)(names => used.filter(names))
+    // Moving a position a little has no meaning, so by default there is no gradient by one
+    val positions = lines.flatMap(line => Core.positions(line.expr)).toSet
+    val variables = wrt.fold(used.filterNot(positions))(names => used.filter(names))
     for
       _ <- Line.check(lines)
       _ <- wrt.flatMap(_.find(!used.contains(_))).map(name => s"$name is not in the expression").toLeft(())
@@ -191,6 +193,21 @@ object TensorReverseDiff:
           end if
         end product
 
+        /** Adds each part of the adjoint to the element that was looked up, which can be the same one several times. */
+        def lookup(shape: List[Int], positions: List[Node[T]]): Unit = node.expr match
+          case Core.Lookup(base, at) =>
+            at.collectFirst { case Core.Position.From(name, _) if variables(name) => name }.foreach { name =>
+              break(Left(s"$name gives positions in $base, so there is no gradient by it or by anything it is computed from"))
+            }
+            val read = TensorBackend.axesToRead(at)
+            val looked = at.zip(read).zip(shape).collect { case ((Core.Position.From(_, _), axis), size) => (axis, size) }.zip(positions)
+            // The axes before each step of the lookup
+            val before = looked.scanLeft(read.distinct) { case (axes, ((axis, _), by)) => (axes.filterNot(_ == axis) ++ by.axes).distinct }
+            val full = node.axes.filterNot(backend.axes(adjoint).contains).foldLeft(adjoint)((a, axis) => backend.repeat(a, axis, extents(axis)))
+            val spread = looked.zip(before).foldRight(full) { case ((((axis, size), by), had), a) => backend.spread(a, axis, size, by.value, by.axes.filterNot(had.contains)) }
+            contribute(base, backend.scatter(spread, read, positional(read.size)))
+          case _ => ()
+
         def plain(): Unit = (node.expr, node.args) match
           case (Var(name), _)           => contribute(name, adjoint)
           case (Indexed(base, axes), _) =>
@@ -208,6 +225,7 @@ object TensorReverseDiff:
 
         (node.rule, node.args) match
           case (Rule.SumOfProducts(over), List(a, b)) => product(node.axes ++ over, a, b)
+          case (Rule.Lookup(shape), positions)        => lookup(shape, positions)
           case (Rule.LogSumExp(over), List(z))        =>
             // The slope is the softmax. Nothing is added to the sum where z is -∞
             val softmax = backend.ifEqual(z.value, num(Double.NegativeInfinity), zero, fn(UnaryOp.Exp, z.value - node.value))

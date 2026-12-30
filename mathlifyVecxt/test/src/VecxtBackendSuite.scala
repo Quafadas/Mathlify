@@ -332,7 +332,7 @@ class VecxtBackendSuite extends ScalaCheckSuite:
         (TensorReverseDiff.gradient(expr, env.view.mapValues(toNDArray).toMap, sizes), TensorReverseDiff.gradient(expr, env, sizes)) match
           case (Right(v), Right(r)) =>
             def flat(value: Tensor[Double], partials: Map[String, Tensor[Double]]) =
-              (value :: Core.freeVars(expr).map(partials)).map { case d: Tensor.Dense[Double] => d; case t => fail(s"unexpected $t") }
+              (value :: Core.freeVars(expr).filterNot(Core.positions(expr).contains).map(partials)).map { case d: Tensor.Dense[Double] => d; case t => fail(s"unexpected $t") }
             val actual = flat(fromNDArray(v.value), v.partials.view.mapValues(fromNDArray).toMap)
             val expected = flat(r.value, r.partials)
             val tolerance = 1e-8 * (1 + expected.flatMap(_.values).map(_.abs).max)
@@ -340,6 +340,21 @@ class VecxtBackendSuite extends ScalaCheckSuite:
           case (v, r) => falsified :| s"vecxt $v, reference $r"
         end match
       }
+    }
+  }
+
+  test("lookups, and numbers that aren't positions") {
+    val places = env ++ Map("t" -> Tensor.vector(2.0, 0.0), "s" -> Tensor.matrix(Seq(1.0, 0.0), Seq(1.0, 1.0), Seq(0.0, 0.0)), "n_1" -> Tensor.scalar(1.0))
+    List("A_[i, t_i]", "A_[i, t_j]", "x_(t_i)", "A_[s_mn, j]", "A_[s_mn, t_n]", "S_[s_mn, s_mn]", "A_[n_1, j]", "A_[n_1, t_i]", "S_[s_ii, i]").foreach { s =>
+      val expected = TensorBackend.eval(core(s), places)
+      assertEquals(TensorBackend.eval(core(s), places.view.mapValues(toNDArray).toMap).map(fromNDArray), expected, s)
+    }
+    List(3.0, -1.0, 0.5, Double.NaN, Double.PositiveInfinity).foreach { bad =>
+      val wrong = places.updated("t", Tensor.vector(0.0, bad))
+      val message = TensorEvaluator.eval(core("A_[i, t_i]"), wrong)
+      assert(message.isLeft)
+      assertEquals(TensorBackend.eval(core("A_[i, t_i]"), wrong), message)
+      assertEquals(TensorBackend.eval(core("A_[i, t_i]"), wrong.view.mapValues(toNDArray).toMap).map(fromNDArray), message)
     }
   }
 

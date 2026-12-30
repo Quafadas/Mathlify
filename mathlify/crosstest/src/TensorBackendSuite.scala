@@ -75,6 +75,35 @@ class TensorBackendSuite extends FunSuite:
     assertEquals(number("log(sum_k e^(v_k))"), Right(Double.PositiveInfinity))
   }
 
+  test("lookups") {
+    def core(text: String) = AsciiMath.translate(text).flatMap(Core.elaborate).fold(fail(_), identity)
+    val places = env ++ Map[String, Tensor[Double]]("t" -> Tensor.vector(2.0, 0.0), "n" -> Tensor.vector(1.0, 1.0, 0.0), "s_1" -> Tensor.scalar(1.0))
+    def check(text: String, expected: Tensor.Dense[Double]) =
+      assertEquals(TensorEvaluator.eval(core(text), places), Right(expected), text)
+      assertEquals(TensorBackend.eval(core(text), places), Right(expected), text)
+    end check
+    check("A_[i, t_i]", Tensor.vector(3.0, 4.0))
+    check("A_[i, t_j]", Tensor.matrix(Seq(3.0, 1.0), Seq(6.0, 4.0)))
+    check("A_[n_k, j]", Tensor.matrix(Seq(4.0, 5.0, 6.0), Seq(4.0, 5.0, 6.0), Seq(1.0, 2.0, 3.0)))
+    check("S_[n_j, n_j]", Tensor.vector(4.0, 4.0, 1.0))
+    check("A_[s_1, j]", Tensor.vector(4.0, 5.0, 6.0))
+    check("sum_i A_[i, t_i]", Tensor.scalar(7.0))
+    check("z_(z_i)", Tensor.vector[Double]())
+  }
+
+  test("a lookup outside of the tensor") {
+    def message(text: String, more: (String, Tensor[Double])) =
+      val core = AsciiMath.translate(text).flatMap(Core.elaborate).fold(fail(_), identity)
+      val result = TensorEvaluator.eval(core, env + more)
+      assertEquals(TensorBackend.eval(core, env + more), result)
+      result.left.getOrElse(fail(s"$text should be an error"))
+    end message
+    assertEquals(message("A_[i, t_i]", "t" -> Tensor.vector(0.0, 3.0)), "t contains 3, but on axis 2 of A the positions are the whole numbers from 0 to 2")
+    assertEquals(message("A_[i, t_i]", "t" -> Tensor.vector(0.5, 1.0)), "t contains 0.5, but on axis 2 of A the positions are the whole numbers from 0 to 2")
+    assertEquals(message("z_(t_i)", "t" -> Tensor.vector(0.0)), "t contains 0, but on axis 1 of z there is nothing to look up")
+    assertEquals(message("A_[i, t_i]", "t" -> Tensor.vector(0.0, 0.0, 0.0)), "Index i has size 2 in A but 3 in t")
+  }
+
   test("the order of the axes can be chosen") {
     val core = AsciiMath.translate("A_ij").flatMap(Core.elaborate)
     val transposed = Tensor.matrix(Seq(1.0, 4.0), Seq(2.0, 5.0), Seq(3.0, 6.0))
