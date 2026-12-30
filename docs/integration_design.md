@@ -181,6 +181,7 @@ These cover the rest of the wiring:
 | `f.shared(g => ...)` | Uses a layer in several places with the same parameters |
 | `f.loop(3)` | `f >> f >> f` with the same parameters each time |
 | `f.stack[3]` | `f >> f >> f` with different parameters each time |
+| `layer("p_i = ...", "z", name = "softmax")` | What to call a layer in diagrams, messages and `trace`, instead of `Layer 2` |
 | `net.trace(x)(params)` | The value of every line of every layer, to see what happens inside |
 
 For example, a recurrent network that reads two inputs with the same cell:
@@ -199,6 +200,7 @@ val state = rnn((h0, x1, x2))(weights) // the parameters of cell, once
 - **The function given to `shared` has to use the layer,** and can't keep it for later. Both are errors when the program runs, not when it is compiled.
 - **The number of times is part of the program for `stack`,** as it decides how many parameters there are. For `loop`, it can be any number.
 - **In a diagram,** a layer whose parameters were used before says so: `Layer 2 (parameters of layer 1)`.
+- **Layers with the same name are numbered:** `dense 1`, `dense 2`. That happens if a layer is used several times, as in `dense.stack[2]`.
 
 A layer can look elements up by their position, for example to embed letters and to pick the probability of the right answer:
 
