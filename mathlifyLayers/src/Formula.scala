@@ -77,7 +77,7 @@ private[mathlify] case class Formula(
       case SumOver(axis, body) => SumOver(axis, go(body))
       case Unary(op, a)        => Unary(op, go(a))
       case Binary(op, l, r)    => Binary(op, go(l), go(r))
-      case Lit(_)              => e
+      case Lit(_) | Count(_)   => e
       case Index(base, by)     => Index(f(base), f(by))
       case Lookup(base, at)    =>
         Lookup(
@@ -115,14 +115,19 @@ private[mathlify] object Formula:
       }
       _ <- lines
         .zip(uses)
-        .flatMap((line, vars) => summed(line.expr).filterNot(vars.flatMap(_._2).contains))
+        .flatMap((line, vars) => summed(line.expr).filterNot((axis, _) => vars.flatMap(_._2).contains(axis)))
         .headOption
-        .map(axis => s"The size of index ${axis.name} is not known, as no tensor has it")
+        .map(TensorEvaluator.unknownSize(_, _))
         .toLeft(())
+      // Everything that count_n can stand for has to have the same size
+      counting = lines.zip(uses).flatMap { (line, vars) =>
+        Core.counts(line.expr).map(axis => axis.name -> Core.counted(axis, vars.flatMap(_._2)).flatMap(same => vars.flatMap(placesOf(_, _)(same))).toSet)
+      }
+      _ <- counting.collectFirst { case (name, places) if places.isEmpty => Core.nothingToCount(name) }.toLeft(())
       indices = uses.flatMap(vars => vars.flatMap(_._2).distinct.map(axis => axis.name -> vars.flatMap(placesOf(_, _)(axis)).toSet))
       // What a variable is a position in has the same size everywhere, which is called after the variable
       looked = lines.flatMap(line => Core.positions(line.expr)).distinct.map(name => name -> uses.flatten.flatMap(placesOf(_, _)(lookedUpBy(name))).toSet)
-      groups = (indices ++ looked).map(_._2).foldLeft(List.empty[Set[Place]]) { (groups, places) =>
+      groups = (indices ++ looked ++ counting).map(_._2).foldLeft(List.empty[Set[Place]]) { (groups, places) =>
         val (same, other) = groups.partition(_.exists(places))
         other :+ same.foldLeft(places)(_ ++ _)
       }
@@ -151,7 +156,7 @@ private[mathlify] object Formula:
 
   /** Each use of a variable, with its indices. */
   def variables(expr: Core): List[(String, List[Axis])] = expr match
-    case Lit(_)              => Nil
+    case Lit(_) | Count(_)   => Nil
     case Var(name)           => List(name -> Nil)
     case Indexed(base, axes) => List(base -> axes)
     case SumOver(_, body)    => variables(body)
@@ -165,8 +170,9 @@ private[mathlify] object Formula:
     case Unary(_, arg)   => variables(arg)
     case Binary(_, l, r) => variables(l) ++ variables(r)
 
-  private def summed(expr: Core): List[Axis] = expr match
-    case SumOver(axis, body) => axis :: summed(body)
+  /** Each sum's index, and what it adds up. */
+  private def summed(expr: Core): List[(Axis, Core)] = expr match
+    case SumOver(axis, body) => (axis, body) :: summed(body)
     case Unary(_, arg)       => summed(arg)
     case Binary(_, l, r)     => summed(l) ++ summed(r)
     case _                   => Nil

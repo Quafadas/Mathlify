@@ -211,6 +211,7 @@ object TensorBackend:
 
     def go(e: Core): Either[String, Node[T]] = e match
       case Lit(v)              => Right(Node(e, Nil, backend.literal(v), Nil))
+      case Count(axes)         => TensorEvaluator.count(axes, extents).map(n => Node(e, Nil, backend.literal(n), Nil))
       case Var(name)           => Right(Node(e, Nil, backend.read(env(name), Nil), Nil))
       case Indexed(base, axes) => Right(Node(e, axes.distinct, backend.read(env(base), axes), Nil))
       case Lookup(base, at)    =>

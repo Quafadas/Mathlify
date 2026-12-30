@@ -48,6 +48,7 @@ object IndexNotation:
   /** Each use of a variable, with its indices. */
   def uses(expr: Core): List[(String, List[Axis])] = expr match
     case Core.Lit(_)              => Nil
+    case Core.Count(_)            => Nil
     case Core.Var(name)           => List(name -> Nil)
     case Core.Indexed(base, axes) => List(base -> axes)
     case Core.SumOver(_, body)    => uses(body)
@@ -194,6 +195,7 @@ object IndexNotation:
       e match
         case Core.Lit(v)              => (List(Text(show(v))), if v < 0 then sum else atom)
         case Core.Var(name)           => (List(Element(name, Nil)), atom)
+        case Core.Count(axes)         => (List(Text(TensorEvaluator.count(axes, sizes).fold(_ => AsciiMathSerializer.write(e), show))), atom)
         case Core.Indexed(name, axes) => (List(Element(name, axes.map(at))), atom)
         case Core.Index(name, by)     => (List(Text(s"${name}_$by")), atom)
         case Core.Lookup(_, _)        => (List(Text(AsciiMathSerializer.write(e))), atom)

@@ -76,6 +76,7 @@ object TensorEvaluator:
 
     def go(e: Core, known: Known): Result[Known] = e match
       case Lit(_)              => Right(known)
+      case Count(axes)         => axes.foldLeft[Result[Known]](Right(known))((acc, axis) => acc.flatMap(withGiven(_, axis)))
       case Var(name)           => shape(name, 0).map(_ => known)
       case Indexed(base, axes) => along(base, axes, known)
       case Lookup(base, at)    =>
@@ -86,7 +87,7 @@ object TensorEvaluator:
           }
         }
       case SumOver(axis, body) =>
-        go(body, known).flatMap(withGiven(_, axis)).flatMap(k => if k.contains(axis) then Right(k) else Left(s"The size of index ${axis.name} is not known, as no tensor has it"))
+        go(body, known).flatMap(withGiven(_, axis)).flatMap(k => if k.contains(axis) then Right(k) else Left(unknownSize(axis, body)))
       case Index(base, by) => Left(s"Looking up $base by $by is only supported by Core.lower")
       case Unary(_, arg)   => go(arg, known)
       case Binary(_, l, r) => go(l, known).flatMap(go(r, _))
@@ -104,9 +105,26 @@ object TensorEvaluator:
       _ <- sizes.find(_._2 < 0).map((name, size) => s"Index $name can't have size $size").toLeft(())
       known <- go(expr, Map.empty)
       all <- freeAxes(expr).foldLeft[Result[Known]](Right(known))((acc, axis) => acc.flatMap(withGiven(_, axis)))
-    yield all.map { case (axis, (size, _)) => axis -> size }
+      sized = all.map { case (axis, (size, _)) => axis -> size }
+      _ <- counts(expr).foldLeft[Result[Double]](Right(0))((acc, axis) => acc.flatMap(_ => count(List(axis), sized)))
+    yield sized
     end for
   end extents
+
+  /** The value of a [[Core.Count]]. */
+  private[mathlify] def count(axes: List[Axis], extents: Map[Axis, Int]): Result[Double] =
+    axes.foldLeft[Result[Double]](Right(1)) { (acc, axis) =>
+      acc.flatMap { product =>
+        counted(axis, extents.keys).map(extents).distinct.sorted match
+          case List(size) => Right(product * size)
+          case Nil        => Left(nothingToCount(axis.name))
+          case sizes      =>
+            Left(s"count_${axis.name} could be ${sizes.mkString(" or ")}, as the index ${axis.name} has different sizes on this line. Use another letter for one of them")
+      }
+    }
+
+  private[mathlify] def unknownSize(axis: Axis, body: Core): String =
+    s"The size of index ${axis.name} is not known, as no tensor has it" + (if body.isInstanceOf[Lit] then s". To count, write count_${axis.name}" else "")
 
   /** What is wrong with a number that should be a position on axis `k` of `base`, which has this size there. */
   private[mathlify] def badPosition(value: String, from: String, base: String, k: Int, size: Int): String =
@@ -138,6 +156,9 @@ object TensorEvaluator:
     def go(e: Core): Map[Axis, Int] => Result[A] = e match
       case Lit(v) =>
         val value = Right(alg.fromDouble(v))
+        _ => value
+      case Count(axes) =>
+        val value = count(axes, extents).map(alg.fromDouble)
         _ => value
       case Var(name) =>
         val value = Right(env(name)(Vector.empty))

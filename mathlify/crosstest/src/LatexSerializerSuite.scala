@@ -12,6 +12,7 @@ class LatexSerializerSuite extends munit.FunSuite:
       "W1_kj" -> "W_{k j}^{(1)}",
       "W12" -> "W^{(12)}",
       "x_1" -> "x_{1}",
+      "x_i / count_ij" -> "\\frac{x_{i}}{\\operatorname{count}_{i j}}",
       "s_i = p_[i, t_i]" -> "s_{i} = p_{i, t_{i}}",
       "C1_[x_ij, k]" -> "C_{x_{i j}, k}^{(1)}",
       "x_text(max)" -> "x_{\\text{max}}",

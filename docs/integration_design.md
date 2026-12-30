@@ -206,12 +206,12 @@ A layer can look elements up by their position, for example to embed letters and
 val embed = layer("e_ij = C_[x_i, j]", input = "x")
 val scores = layer("z_ik = sum_j e_ij W_jk", input = "e")
 val softmax = layer("p_ij = e^(z_ij) / (sum_k e^(z_ik))", input = "z")
-val crossEntropy = layer("L = -(sum_i log(p_[i, t_i])) / n", input = "p")
+val crossEntropy = layer("L = -(sum_i log(p_[i, t_i])) / count_i", input = "p")
 
 val net = embed >> scores >> softmax
 val letters = Positions(2, 0, 1)
 val params = net.random(letters)((x = 27, j = 10), (k = 27)) // 27 letters, with 10 numbers for each
-val step = params.flatMap(net.gradient(crossEntropy)(letters, _, (t = Positions(0, 1, 2), n = num(3.0))))
+val step = params.flatMap(net.gradient(crossEntropy)(letters, _, (t = Positions(0, 1, 2))))
 ```
 
 - **The number of things to choose from is called after the positions,** here `x`. Everything that a formula looks up by `x` has that size.
@@ -248,6 +248,7 @@ The number of subscripts says what a variable is: `x` is a scalar, `x_i` a vecto
 - **Each sum has its own index.** A letter can be used by several separate sums, but not both in a sum and outside it: `sum_i x_i + y_i` is an error.
 - **Sizes are checked** once there are values. An index that no tensor has, like the j of `sum_(ij) x_i^2`, needs its size to be given.
 - **A line can have a name.** `C_ik = sum_j A_ij B_jk` defines C for the lines below it. Every index on the right must be summed over or be on the left, and the order on the left is the order of the axes. Indices belong to their line, so another can use `C_mn`. Each line is computed and differentiated once, however often it is used.
+- **`count_n` is how many n there are,** so `(sum_n x_nf) / count_n` is the mean of each column. `count_ij` is the number of pairs, and `count_(ij)` means the same. It takes the size from whatever has that index on the same line. If nothing does, or if the sizes differ, that is an error. It is a constant, so it has no gradient.
 - **A position can come from another tensor.** `p_[i, t_i]` is the element of row i at position `t_i`, and `C_[x_i, j]` is row `x_i` of C. Positions count from 0, and anything else is an error. Square and round brackets mean the same after a `_`, but the underscore is needed: `C[x_i]` is a product. Gradients go to p and C. Positions have none, because moving one a little has no meaning. To look up a position itself, give it a name on its own line first.
 - **Lookups by a word are declared.** `Core.elaborate(expr, Set("sex"))` makes `slope_sex` the elements of `slope` at the positions in `sex`. Otherwise its subscripts are the indices s, e and x. Only `Core.lower` supports these.
 

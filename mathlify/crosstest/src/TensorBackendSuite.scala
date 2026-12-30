@@ -91,6 +91,29 @@ class TensorBackendSuite extends FunSuite:
     check("z_(z_i)", Tensor.vector[Double]())
   }
 
+  test("counting") {
+    def both(text: String, sizes: Map[String, Int] = Map.empty) =
+      val core = AsciiMath.translate(text).flatMap(Core.elaborate).fold(fail(_), identity)
+      val result = TensorEvaluator.eval(core, env, sizes)
+      assertEquals(TensorBackend.eval(core, env, sizes), result, text)
+      result
+    end both
+    assertEquals(both("(sum_i A_ij) / count_i"), Right(Tensor.vector(2.5, 3.5, 4.5)))
+    assertEquals(both("sum_i A_ij / count_i"), Right(Tensor.vector(2.5, 3.5, 4.5)))
+    assertEquals(both("(sum_(ij) A_ij) / count_ij"), Right(Tensor.scalar(3.5)))
+    assertEquals(both("A_ij - (sum_m A_mj) / count_m"), Right(Tensor.matrix(Seq(-1.5, -1.5, -1.5), Seq(1.5, 1.5, 1.5))))
+    assertEquals(both("x_i count_i"), Right(Tensor.vector(3.0, 6.0, 9.0)))
+    // Each inside its own sum, so there is no doubt
+    assertEquals(both("(sum_n x_n / count_n) + (sum_n y_n / count_n)"), Right(Tensor.scalar(17.0)))
+    assertEquals(both("count_n", Map("n" -> 4)), Right(Tensor.scalar(4.0)))
+    assertEquals(both("count_n"), Left("There is nothing for count_n to count, as nothing else on the line has the index n"))
+    assertEquals(
+      both("(sum_n x_n) (sum_n y_n) / count_n"),
+      Left("count_n could be 2 or 3, as the index n has different sizes on this line. Use another letter for one of them")
+    )
+    assertEquals(both("(sum_n x_n) / (sum_n 1)"), Left("The size of index n is not known, as no tensor has it. To count, write count_n"))
+  }
+
   test("a lookup outside of the tensor") {
     def message(text: String, more: (String, Tensor[Double])) =
       val core = AsciiMath.translate(text).flatMap(Core.elaborate).fold(fail(_), identity)
