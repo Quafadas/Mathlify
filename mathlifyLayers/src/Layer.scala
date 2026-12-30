@@ -114,9 +114,9 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
   end stack
 
   /** Choose, reorder or copy outputs by their positions, counting from 0: `pick[(1, 0)]` swaps two, `pick[(0, 0)]` makes two of the first, and `pick[1]` keeps only the second. */
-  inline def pick[K]: Layer[I, Picked[O, Positions[K]], P, S] =
-    checkPositions[Positions[K], Names[O]]
-    picked(compiletime.constValueTuple[Positions[K]].toList.asInstanceOf[List[Int]])
+  inline def pick[K]: Layer[I, Picked[O, Picks[K]], P, S] =
+    checkPositions[Picks[K], Names[O]]
+    picked(compiletime.constValueTuple[Picks[K]].toList.asInstanceOf[List[Int]])
   end pick
 
   /** Called by the code of [[pick]]. */
@@ -175,7 +175,7 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
 
   /** The output, or everything that is wrong with the sizes of the arrays. Several inputs are a named tuple: `net((x = a, y = b))(params)`. So are several outputs. */
   def apply[In, T](in: Ranked[In, Rank[I]])(params: Params[In, P])(using backend: TensorBackend[In, T]): Either[String, Arrays[In, O]] =
-    values(in, params).map(result(inputs(in), _))
+    values(in, params).map(result(supplied(in), _))
 
   /** Like [[apply]], but with everything on the way to the output, layer by layer. */
   def trace[In, T](in: Ranked[In, Rank[I]])(params: Params[In, P])(using backend: TensorBackend[In, T]): Either[String, List[Traced[In]]] =
@@ -206,17 +206,22 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
     */
   def gradient[In, T, X, L, Q <: Tuple, R <: Tuple](
       loss: Layer[X, Output[L, 0], Q, R]
-  )(in: Ranked[In, Rank[I]], params: Params[In, P], data: Params[In, Q])(using backend: TensorBackend[In, T], fits: Fits[O, X]): Either[String, Gradient[In, O, P]] =
+  )(in: Ranked[In, Rank[I]], params: Params[In, P], data: Params[In, Q])(using
+      backend: TensorBackend[In, T],
+      fits: Fits[O, X],
+      trainable: Trainable[P]
+  ): Either[String, Gradient[In, O, P]] =
     val all = this >> loss
     val trained = slots.indices.toList.map(all.slotNames)
     // The last line has to be the loss, and it usually is
     val lines = if all.outputs == List(Source.Made(all.steps.size - 1)) then all.lines else all.lines :+ Line(Some("the loss"), Nil, Core.Var(all.nameOf(all.outputs.head)))
     for
+      _ <- positionsAsParams.toLeft(())
       env <- all.environment(inputs(in), arrays(params, slots) ++ arrays(data, loss.slots), steps.size)
       g <- TensorReverseDiff.gradientLines(lines, env, wrt = Some(trained.flatten.toSet))
     yield new Gradient(
       Ranked.unchecked(g.value),
-      result(inputs(in), g.values),
+      result(supplied(in), g.values),
       group(trained.map(_.map(g.partials))),
       slots.map(_.params.size)
     )
@@ -230,12 +235,12 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
     * @param sizes
     *   the sizes that nothing else decides, for each layer that has any: `((k = 3), (k = 4))`, or just `(k = 3)` if only one does
     */
-  def random[In, T](in: Ranked[In, Rank[I]], seed: Int = 1)(sizes: Sizes[S])(using backend: TensorBackend[In, T]): Either[String, Params[In, P]] =
+  def random[In, T](in: Ranked[In, Rank[I]], seed: Int = 1)(sizes: Sizes[S])(using backend: TensorBackend[In, T], trainable: Trainable[P]): Either[String, Params[In, P]] =
     val random = scala.util.Random(seed)
     val asked = groups[Int](sizes, slots.map(_.free.size))
     val inputShapes = inputs(in).map(backend.shape)
     val start = (List.empty[String], Map.empty[Slot, List[List[Int]]], Vector.empty[List[Int]])
-    val (problems, shapes, _) = steps.zipWithIndex.foldLeft(start) { case ((problems, shapes, made), (step, n)) =>
+    val (mistakes, shapes, _) = steps.zipWithIndex.foldLeft(start) { case ((problems, shapes, made), (step, n)) =>
       val formula = step.formula
       val in = step.from.map(_.pick(inputShapes, made))
       // A layer that was used before already has its parameters, and so its sizes
@@ -251,6 +256,7 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
       val (mismatches, _) = formula.check(in.map(_.map(Some(_))), sources(step), formula.params.map(_._1).zip(params).toMap)
       (problems ++ escaped(step).toList ++ (tooSmall ++ mismatches).map(m => s"Layer ${n + 1}: $m"), shapes.updated(step.slot, params), made :+ out)
     }
+    val problems = positionsAsParams.toList ++ mistakes
     def array(shape: List[Int]): In = backend.fromElements(shape, Vector.fill(shape.product)(random.nextDouble() - 0.5))
     if problems.isEmpty then Right(group(slots.indices.toList.map(k => shapes(Slot.Own(k)).map(array)))) else Left(problems.mkString("\n"))
     end if
@@ -281,7 +287,7 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
   private def lastLines: List[Int] = formulas.map(_.lines.size).scanLeft(-1)(_ + _).tail
 
   /** What [[apply]] gives, from the value of every line. */
-  private def result[In](in: List[In], values: List[In]): Arrays[In, O] =
+  private def result[In](in: List[Any], values: List[In]): Arrays[In, O] =
     (outputs.map(_.pick(in, lastLines.map(values))) match
       case List(one) => one
       case several   => Tuple.fromArray(several.toArray[Any])
@@ -294,9 +300,12 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
     names.zipWithIndex.map((name, k) => if names.count(_ == name) > 1 then s"${name}_${k + 1}" else name)
   end inputNames
 
-  /** The arrays in what [[apply]] is given. */
-  private def inputs[In](in: Ranked[In, Rank[I]]): List[In] =
-    if takes.size == 1 then List(in.asInstanceOf[In]) else in.asInstanceOf[Product].productIterator.toList.asInstanceOf[List[In]]
+  /** The arrays in what [[apply]] is given, and the [[Positions]]. */
+  private def supplied[In](in: Ranked[In, Rank[I]]): List[Any] =
+    if takes.size == 1 then List(in) else in.asInstanceOf[Product].productIterator.toList
+
+  /** The same, but all of them as arrays. */
+  private def inputs[In, T](in: Ranked[In, Rank[I]])(using TensorBackend[In, T]): List[In] = supplied(in).map(asArray)
 
   /** Where the inputs of a step come from, in words. */
   private def sources(step: Step): List[String] =
@@ -305,6 +314,13 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
     }
     step.from.map(_.pick(names, steps.indices.map(n => s"layer ${n + 1} makes")))
   end sources
+
+  /** The problem if a parameter holds positions, for networks whose type doesn't say so. */
+  private def positionsAsParams: Option[String] = steps.zipWithIndex.collectFirst(Function.unlift { (step, n) =>
+    step.formula.params
+      .collectFirst { case (name, _) if step.formula.positions(name) => name }
+      .map(name => s"Layer ${n + 1}: $name holds positions, which can't be trained or random. Make it an input, or look it up in the loss")
+  })
 
   /** The problem if a layer given to the function of [[shared]] is used outside it. */
   private def escaped(step: Step): Option[String] = step.slot match
@@ -345,7 +361,7 @@ object Layer:
 
   /** Evidence that the output of one layer can be the input of the next. */
   @implicitNotFound(
-    "These layers don't fit together, as the numbers of indices are different. The first one makes ${Out}, and the next one takes ${In}. To give a layer several inputs, put brackets around the &&& before it: (f &&& g) >> h"
+    "These layers don't fit together, as the numbers of indices are different, or only one of them has Positions, which are whole numbers. The first one makes ${Out}, and the next one takes ${In}. To give a layer several inputs, put brackets around the &&& before it: (f &&& g) >> h"
   )
   sealed trait Fits[Out, In]
   object Fits:
@@ -353,7 +369,9 @@ object Layer:
   end Fits
 
   /** Evidence that two layers can have the same input. */
-  @implicitNotFound("These layers can't have the same input, as the numbers of indices are different. The first one takes ${A}, and the other one takes ${B}")
+  @implicitNotFound(
+    "These layers can't have the same input, as the numbers of indices are different, or only one of them looks something up with it. The first one takes ${A}, and the other one takes ${B}"
+  )
   sealed trait SameInput[A, B]
   object SameInput:
     given same: [A, B] => (Ranks[A] =:= Ranks[B]) => SameInput[A, B] = new SameInput {}
@@ -367,7 +385,7 @@ object Layer:
     case NamedTuple[names, ranks] => names
 
   /** The positions given to [[Layer.pick]], which can be one or a tuple. */
-  type Positions[K] <: Tuple = K match
+  type Picks[K] <: Tuple = K match
     case Int    => K *: EmptyTuple
     case h *: t => h *: t
 
@@ -410,8 +428,8 @@ object Layer:
     case NamedTuple[names, ranks] => ArraysOf[In, names, ranks]
 
   type ArraysOf[In, Names <: Tuple, Ranks <: Tuple] = Ranks match
-    case r *: EmptyTuple => Ranked[In, r]
-    case _               => NamedTuple[Names, Tuple.Map[Ranks, [N] =>> Ranked[In, N]]]
+    case r *: EmptyTuple => ArrayOf[In, r]
+    case _               => NamedTuple[Names, Tuple.Map[Ranks, [N] =>> ArrayOf[In, N]]]
 
   /** The outputs of two layers, or their inputs. If they have the same name, it is there twice, and the arrays can be told apart by their order. */
   type Both[A, B] = (A, B) match
@@ -428,9 +446,36 @@ object Layer:
   /** The output of a layer, to accept any that makes a matrix, whatever its name: `def f[I, Z, P <: Tuple, S <: Tuple](net: Layer[I, Layer.Output[Z, 2], P, S])`. */
   type Output[Name, R] = NamedTuple[Tuple1[Name], Tuple1[R]]
 
+  /** What is given for N: an array with that many indices, or whole numbers if N is `Positions[...]`. */
+  type ArrayOf[In, N] = N match
+    case Positions[n] => Positions[n]
+    case _            => Ranked[In, N]
+
   /** The parameters of a layer, by name. */
   type Group[In, L] = L match
-    case NamedTuple[names, ranks] => NamedTuple[names, Tuple.Map[ranks, [N] =>> Ranked[In, N]]]
+    case NamedTuple[names, ranks] => NamedTuple[names, Tuple.Map[ranks, [N] =>> ArrayOf[In, N]]]
+
+  /** Whether any parameter holds positions. */
+  type HasPositions[P <: Tuple] <: Boolean = P match
+    case EmptyTuple                       => false
+    case NamedTuple[names, ranks] *: rest =>
+      AnyPositions[ranks] match
+        case true  => true
+        case false => HasPositions[rest]
+
+  type AnyPositions[Ranks <: Tuple] <: Boolean = Ranks match
+    case EmptyTuple        => false
+    case Positions[n] *: _ => true
+    case _ *: rest         => AnyPositions[rest]
+
+  /** Evidence that no parameter is known to hold positions. For a network of any type, [[Layer.gradient]] and [[Layer.random]] check it when the program runs. */
+  @implicitNotFound(
+    "A parameter of this network holds positions, such as the t of p_[i, t_i], and those can't be trained or random. Make it an input, or look it up in the loss. The parameters are ${P}"
+  )
+  sealed trait Trainable[P <: Tuple]
+  object Trainable:
+    given trainable: [P <: Tuple] => scala.util.NotGiven[HasPositions[P] =:= true] => Trainable[P] = new Trainable {}
+  end Trainable
 
   /** A group for each layer that has parameters, or just the group if only one does. */
   type Params[In, P <: Tuple] = P match
@@ -526,7 +571,13 @@ object Layer:
       ._1
   end groups
 
-  private def arrays[In](params: Any, formulas: List[Formula]): List[List[In]] = groups(params, formulas.map(_.params.size))
+  private def arrays[In, T](params: Any, formulas: List[Formula])(using TensorBackend[In, T]): List[List[In]] =
+    groups[Any](params, formulas.map(_.params.size)).map(_.map(asArray))
+
+  /** Formulas are calculated with one type of array, so positions become one here. */
+  private def asArray[In, T](value: Any)(using backend: TensorBackend[In, T]): In = value match
+    case Positions(shape, values) => backend.fromElements(shape, values.map(_.toDouble))
+    case array                    => array.asInstanceOf[In]
 
   /** The opposite of `arrays`. */
   private def group[In, P <: Tuple](arrays: List[List[In]]): Params[In, P] =

@@ -91,7 +91,13 @@ object AsciiMathSerializer:
     case Var(name)                   => variable(name)
     case Indexed(name, axes)         => indexed(name, axes.map(_.name))
     case Index(base, by)             => s"${base}_$by"
-    case _                           => brackets(e)
+    case Lookup(name, at)            =>
+      val places = at.map {
+        case Position.Along(axis)    => axis.name
+        case Position.From(by, axes) => indexed(by, axes.map(_.name))
+      }
+      s"${variable(name)}_${places.mkString("[", ", ", "]")}"
+    case _ => brackets(e)
 
   private def number(v: Double): String =
     if v == math.E then "e"

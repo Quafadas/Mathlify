@@ -62,6 +62,17 @@ trait TensorBackend[In, T]:
   /** Rename the axes `from` to `to`. If an axis appears twice in `from`, as for `X_ii`, the result is 0 off the diagonal. `from` has every axis of `a`, and `to` has no repeats. */
   def scatter(a: T, from: List[Axis], to: List[Axis]): T
 
+  /** `a` without `axis`, but with the axes of `at`, which has the position to take on `axis`: for `p_[i, t_i]`, a is p with the axes i and `axis`, and `at` is t with the axis i.
+    *
+    * If something in `at` isn't a position, the Left is only that number, in words. A value that will be computed later can't be checked.
+    */
+  def gather(a: T, axis: Axis, at: T): Either[String, T]
+
+  /** The reverse of `gather`, for gradients: zeros with a new `axis` of this size, where each element of `a` is added at its position in `at`, and everything along `over` is added
+    * up. `a` has every axis of `at`, and those `over` are some of them. The positions have been checked by `gather`.
+    */
+  def spread(a: T, axis: Axis, size: Int, at: T, over: List[Axis]): T
+
   /** For each element, `yes` where a < b and `no` elsewhere, including where either is NaN. */
   def ifLess(a: T, b: T, yes: T, no: T): T
 
@@ -86,7 +97,16 @@ object TensorBackend:
 
     /** As the logarithm of the sum of `e^z` over `axes`, where z is the only argument. */
     case LogSumExp(axes: List[Axis])
+
+    /** As a [[Core.Lookup]] in an array of this shape. The arguments are the arrays of positions. */
+    case Lookup(shape: List[Int])
   end Rule
+
+  /** The axes with which to read the array of a [[Core.Lookup]]. The ones to look something up on get a name that no index has. */
+  private[mathlify] def axesToRead(at: List[Position]): List[Axis] = at.zipWithIndex.map {
+    case (Position.Along(axis), _) => axis
+    case (Position.From(_, _), k)  => Axis(k.toString, -2)
+  }
 
   /** Computes an expression with whole arrays. See [[TensorEvaluator.eval]], which gives the same results, for `sizes` and `order`. */
   def eval[In, T](expr: Core, env: Map[String, In], sizes: Map[String, Int] = Map.empty, order: Option[List[String]] = None)(using
@@ -193,7 +213,21 @@ object TensorBackend:
       case Lit(v)              => Right(Node(e, Nil, backend.literal(v), Nil))
       case Var(name)           => Right(Node(e, Nil, backend.read(env(name), Nil), Nil))
       case Indexed(base, axes) => Right(Node(e, axes.distinct, backend.read(env(base), axes), Nil))
-      case SumOver(_, _)       =>
+      case Lookup(base, at)    =>
+        val shape = backend.shape(env(base))
+        val axes = axesToRead(at)
+        val positions = at.collect {
+          case Position.From(name, Nil)  => Node(Var(name), Nil, backend.read(env(name), Nil), Nil)
+          case Position.From(name, axes) => Node(Indexed(name, axes), axes.distinct, backend.read(env(name), axes), Nil)
+        }
+        val places = at.zip(axes).zipWithIndex.collect { case ((Position.From(name, _), axis), k) => (name, axis, k) }
+        places
+          .zip(positions)
+          .foldLeft[Either[String, T]](Right(backend.read(env(base), axes))) { case (acc, ((name, axis, k), by)) =>
+            acc.flatMap(a => backend.gather(a, axis, by.value).left.map(TensorEvaluator.badPosition(_, name, base, k, shape(k))))
+          }
+          .map(Node(e, freeAxes(e), _, positions, Rule.Lookup(shape)))
+      case SumOver(_, _) =>
         ProductOrder.sums(e) match
           case (_, Binary(BinaryOp.Mul, _, _)) => sumOfProducts(e)
           case (_, body)                       => go(body).map(addUp(e, _))
@@ -276,6 +310,25 @@ class ReferenceBackend[A](using alg: MathTrig[A], compare: MathCompare[A]) exten
       end if
     }
   end scatter
+
+  def gather(a: Named[A], axis: Axis, at: Named[A]): Either[String, Named[A]] =
+    val size = a.extents.toMap.apply(axis)
+    val found = at.copy(values = at.values.map(position(_, size)))
+    at.values.find(position(_, size) < 0).map(TensorEvaluator.inWords).toLeft {
+      tabulate((a.extents.filterNot(_._1 == axis) ++ at.extents).distinct)(place => a.at(place.updated(axis, found.at(place))))
+    }
+  end gather
+
+  def spread(a: Named[A], axis: Axis, size: Int, at: Named[A], over: List[Axis]): Named[A] =
+    val (summed, kept) = a.extents.partition((other, _) => over.contains(other))
+    val found = at.copy(values = at.values.map(position(_, size)))
+    tabulate(kept :+ (axis -> size)) { place =>
+      TensorEvaluator.positions(summed.map(_._2)).map(place ++ summed.map(_._1).zip(_)).filter(found.at(_) == place(axis)).map(a.at).foldLeft(alg.zero)(alg.plus)
+    }
+  end spread
+
+  /** The whole number that `value` is equal to, or -1 if it isn't a position on an axis of this size. */
+  private def position(value: A, size: Int): Int = (0 until size).indexWhere(i => compare.equal(alg.fromDouble(i), value))
 
   private def choose(a: Named[A], b: Named[A], yes: Named[A], no: Named[A])(test: (A, A) => Boolean): Named[A] =
     tabulate(union(a, b, yes, no))(at => if test(a.at(at), b.at(at)) then yes.at(at) else no.at(at))

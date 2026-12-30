@@ -107,13 +107,19 @@ object LatexSerializer:
   end powerBase
 
   private def atom(e: Core): String = e match
-    case Lit(v) if v == math.E             => "e"
-    case Lit(v) if v == math.Pi            => "\\pi"
-    case Lit(v) if v.isPosInfinity         => "\\infty"
-    case Lit(v) if v >= 0 || v.isNaN       => AsciiMathSerializer.write(e)
-    case Lit(v)                            => s"\\left(-${atom(Lit(-v))}\\right)"
-    case Var(name)                         => indexed(name, Nil)
-    case Indexed(name, axes)               => indexed(name, axes.map(_.name))
+    case Lit(v) if v == math.E       => "e"
+    case Lit(v) if v == math.Pi      => "\\pi"
+    case Lit(v) if v.isPosInfinity   => "\\infty"
+    case Lit(v) if v >= 0 || v.isNaN => AsciiMathSerializer.write(e)
+    case Lit(v)                      => s"\\left(-${atom(Lit(-v))}\\right)"
+    case Var(name)                   => indexed(name, Nil)
+    case Indexed(name, axes)         => indexed(name, axes.map(_.name))
+    case Lookup(name, at)            =>
+      val places = at.map {
+        case Position.Along(axis)    => axis.name
+        case Position.From(by, axes) => indexed(by, axes.map(_.name))
+      }
+      indexed(name, List(places.mkString(", ")))
     case Index(base, by) if by.length == 1 => indexed(base, List(by))
     case Index(base, by)                   => indexed(base, List(s"\\text{$by}"))
     case _                                 => brackets(e)

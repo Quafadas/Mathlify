@@ -29,7 +29,7 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
 
   /** The reference: one element at a time with Spire's dual numbers, which have a derivative for every element of every variable. */
   private def spire(expr: Core, env: Env, sizes: Map[String, Int]): Either[String, Gradient[Tensor[Double]]] =
-    val names = freeVars(expr)
+    val names = freeVars(expr).filterNot(positions(expr).contains)
     val counts = names.map(env(_).shape.product)
     val starts = names.zip(counts.scanLeft(0)(_ + _)).toMap
     val n = counts.sum.max(1) // Spire needs a dimension even if there are no variables
@@ -39,7 +39,8 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
       val t = env(name)
       name -> Tensor.Dense(t.shape, values(t).zipWithIndex.map((v, k) => Jet(v, starts(name) + k)))
     }.toMap
-    TensorEvaluator.eval(expr, duals, sizes).map { result =>
+    val places = positions(expr).map(name => name -> Tensor.Dense(env(name).shape, values(env(name)).map(Jet(_))))
+    TensorEvaluator.eval(expr, duals ++ places, sizes).map { result =>
       val jet = result.values.head
       Gradient(
         Tensor.scalar(jet.real),
@@ -128,6 +129,38 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
     assertEquals(reverse("sum_(ij) A_ij x_i"), Left("Index i has size 2 in A but 3 in x"))
   }
 
+  // ── Lookups ───────────────────────────────────────────────────────────────
+
+  private val looking = env ++ Map[String, Tensor[Double]]("t" -> Tensor.vector(2.0, 0.0), "n" -> Tensor.vector(1.0, 1.0, 1.0, 0.0))
+
+  test("the gradient of a lookup goes to the elements that were looked up") {
+    val g = reverse("sum_i A_[i, t_i]", looking).fold(fail(_), identity)
+    assertEquals(g.partials, Map[String, Tensor[Double]]("A" -> Tensor.matrix(Seq(0.0, 0.0, 1.0), Seq(1.0, 0.0, 0.0))))
+  }
+
+  test("an element that is looked up several times gets the sum") {
+    val g = reverse("sum_i y_(n_i)", looking).fold(fail(_), identity)
+    assertEquals(g.partials("y"), Tensor.vector(1.0, 3.0))
+    val rows = reverse("sum_(ij) j_(1) A_[n_i, j]", looking + ("j_1" -> Tensor.scalar(2.0)), wrt = Some(Set("A"))).fold(fail(_), identity)
+    assertEquals(rows.partials("A"), Tensor.matrix(Seq(2.0, 2.0, 2.0), Seq(6.0, 6.0, 6.0)))
+  }
+
+  test("there is no gradient by positions") {
+    assertEquals(
+      reverse("sum_i A_[i, t_i]", looking, wrt = Some(Set("t"))),
+      Left("t gives positions in A, so there is no gradient by it or by anything it is computed from")
+    )
+    val shifted = lines("s_i = 2 - t_i\nsum_i A_[i, s_i]")
+    assertEquals(
+      TensorReverseDiff.gradientLines(shifted, looking, wrt = Some(Set("t"))).map(_.partials),
+      Left("Line 2: s gives positions in A, so there is no gradient by it or by anything it is computed from")
+    )
+    assertEquals(
+      TensorReverseDiff.gradientLines(shifted, looking, wrt = Some(Set("A"))).map(_.partials("A")),
+      Right(Tensor.matrix(Seq(1.0, 0.0, 0.0), Seq(0.0, 0.0, 1.0)))
+    )
+  }
+
   // ── Random expressions ────────────────────────────────────────────────────
 
   property("the gradient is that of Spire") {
@@ -135,7 +168,7 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
       RandomTensorExpr.isRegular(expr, env) ==> {
         (TensorReverseDiff.gradient(expr, env, RandomTensorExpr.sizes), spire(expr, env, RandomTensorExpr.sizes)) match
           case (Right(r), Right(f)) =>
-            def flat(g: Gradient[Tensor[Double]]) = (g.value +: freeVars(expr).map(g.partials)).flatMap(values)
+            def flat(g: Gradient[Tensor[Double]]) = (g.value +: freeVars(expr).filterNot(positions(expr).contains).map(g.partials)).flatMap(values)
             val (actual, expected) = (flat(r), flat(f))
             val tolerance = 1e-8 * (1 + expected.map(_.abs).foldLeft(0.0)(_ max _))
             (actual.size == expected.size && actual.zip(expected).forall((p, q) => (p - q).abs <= tolerance)) :| s"reverse $actual, Spire $expected"
@@ -179,7 +212,7 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
     forAll(split, RandomTensorExpr.env) { case ((expr, lines), env) =>
       (lines.size > 1 && RandomTensorExpr.isRegular(expr, env)) ==> {
         val sizes = RandomTensorExpr.sizes
-        val used = freeVars(expr).toSet
+        val used = freeVars(expr).toSet -- positions(expr)
         (TensorReverseDiff.gradientLines(lines, env, sizes), TensorReverseDiff.gradient(expr, env, sizes)) match
           case (Right(a), Right(e)) =>
             def flat(value: Tensor[Double], partials: Map[String, Tensor[Double]]) = values(value) ++ used.toVector.sorted.flatMap(name => values(partials(name)))

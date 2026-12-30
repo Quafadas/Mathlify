@@ -16,6 +16,10 @@ enum Core:
   /** One element of a tensor, such as `X_ij`. Numeric subscripts such as `x_1` are plain variables named `x_1`. */
   case Indexed(base: String, axes: List[Core.Axis])
 
+  /** An element of a tensor whose position comes from other tensors on at least one axis, such as `p_[i, t_i]`: from row i, the element at position `t_i`. Positions count from 0.
+    */
+  case Lookup(base: String, at: List[Core.Position])
+
   /** `sum_i body`. Only a written sum adds anything up: a repeated index alone does not. */
   case SumOver(axis: Core.Axis, body: Core)
 
@@ -44,6 +48,15 @@ object Core:
     *   0 for a free index, or the number of the sum that binds it, counting from 1 in the order they are written. So both sums in `sum_i x_i * sum_i y_i` have their own `i`.
     */
   case class Axis(name: String, binder: Int = 0)
+
+  /** Where on one axis of a tensor to look. */
+  enum Position:
+    /** At the index itself, as for the i of `p_[i, t_i]`. */
+    case Along(axis: Axis)
+
+    /** At the number in an element of another tensor, as for its `t_i`. */
+    case From(name: String, axes: List[Axis])
+  end Position
 
   /** The functions of one argument. This is the only list of them: `Evaluator` and the AD modules use it too, so a new function needs one entry here and a derivative in
     * `ReverseDiff`.
@@ -218,19 +231,36 @@ object Core:
       case Indexed(base, _) => List(base)
       case SumOver(_, body) => go(body)
       case Index(base, by)  => List(base, by)
+      case Lookup(base, at) => base :: at.collect { case Position.From(name, _) => name }
       case Unary(_, arg)    => go(arg)
       case Binary(_, l, r)  => go(l) ++ go(r)
     go(expr).distinct
   end freeVars
+
+  /** The tensors that `expr` takes positions from, such as the t of `p_[i, t_i]`. */
+  def positions(expr: Core): List[String] =
+    def go(e: Core): List[String] = e match
+      case Lookup(_, at)    => at.collect { case Position.From(name, _) => name }
+      case SumOver(_, body) => go(body)
+      case Unary(_, arg)    => go(arg)
+      case Binary(_, l, r)  => go(l) ++ go(r)
+      case _                => Nil
+    go(expr).distinct
+  end positions
 
   /** The indices that are not summed over, in order of first appearance. They are the axes of the result, so an expression without any is a scalar. */
   def freeAxes(expr: Core): List[Axis] =
     def go(e: Core): List[Axis] = e match
       case Lit(_) | Var(_) | Index(_, _) => Nil
       case Indexed(_, axes)              => axes
-      case SumOver(axis, body)           => go(body).filterNot(_ == axis)
-      case Unary(_, arg)                 => go(arg)
-      case Binary(_, l, r)               => go(l) ++ go(r)
+      case Lookup(_, at)                 =>
+        at.flatMap {
+          case Position.Along(axis)   => List(axis)
+          case Position.From(_, axes) => axes
+        }
+      case SumOver(axis, body) => go(body).filterNot(_ == axis)
+      case Unary(_, arg)       => go(arg)
+      case Binary(_, l, r)     => go(l) ++ go(r)
     go(expr).distinct
   end freeAxes
 
@@ -321,16 +351,30 @@ object Core:
     case (Symbol(b), TextNode(t))                  => Right(Var(s"${b}_$t"))
     case (Symbol(b), Symbol(s)) if data.names(s)   => Right(Index(b, s))
     case (Symbol(b), _)                            =>
-      axisNames(sub).toRight(badSubscript).flatMap { names =>
-        if data.names(names.mkString) then Right(Index(b, names.mkString))
-        else
-          names.find(data.names) match
-            case Some(name) => Left(s"$name is data, and a lookup can't be combined with other subscripts")
-            case None       => Right(Indexed(b, names.map(Axis(_))))
-      }
+      axisNames(sub) match
+        case Some(names) =>
+          if data.names(names.mkString) then Right(Index(b, names.mkString))
+          else
+            names.find(data.names) match
+              case Some(name) => Left(s"$name is data, and a lookup can't be combined with other subscripts")
+              case None       => Right(Indexed(b, names.map(Axis(_))))
+        case None => positionsIn(sub).map(Lookup(b, _))
     case _ => Left(badSubscript)
 
-  private val badSubscript = "Only a variable can be subscripted, and only by a whole number or by indices"
+  private val badSubscript = "Only a variable can be subscripted, and only by a whole number, by indices, or by positions from another variable, as in p_[i, t_i]"
+
+  /** The parts of `i, t_i`, at least one of which has a subscript itself. */
+  private def positionsIn(sub: MathExpr[Double])(using data: Data): Result[List[Position]] = sub match
+    case ExprSeq(items) =>
+      items.filterNot(_ == Operator(",")).foldLeft[Result[List[Position]]](Right(Nil))((acc, e) => acc.flatMap(done => positionsIn(e).map(done ++ _)))
+    case Group(e)            => positionsIn(e)
+    case Subscript(by, axes) =>
+      subscript(by, axes).flatMap {
+        case Indexed(name, axes) => Right(List(Position.From(name, axes)))
+        case Var(name)           => Right(List(Position.From(name, Nil)))
+        case _                   => Left("A position can't be looked up itself. Give it a name on a line of its own first")
+      }
+    case _ => axisNames(sub).map(_.map(name => Position.Along(Axis(name)))).toRight(badSubscript)
 
   /** The names in `ij`, `(i j)` or `(i, j)`, or None if there is anything else there. */
   private def axisNames(sub: MathExpr[Double]): Option[List[String]] = sub match
@@ -347,7 +391,18 @@ object Core:
   private def bindAxes(expr: Core): Result[Core] =
     var sums = 0
     def go(e: Core, scope: Map[String, Axis]): Result[Core] = e match
-      case Indexed(base, axes)          => Right(Indexed(base, axes.map(a => scope.getOrElse(a.name, a))))
+      case Indexed(base, axes) => Right(Indexed(base, axes.map(a => scope.getOrElse(a.name, a))))
+      case Lookup(base, at)    =>
+        def bound(axis: Axis) = scope.getOrElse(axis.name, axis)
+        Right(
+          Lookup(
+            base,
+            at.map {
+              case Position.Along(axis)      => Position.Along(bound(axis))
+              case Position.From(name, axes) => Position.From(name, axes.map(bound))
+            }
+          )
+        )
       case SumOver(Axis(name, _), body) =>
         if scope.contains(name) then Left(s"$name is already being summed over")
         else
@@ -373,7 +428,11 @@ object Core:
       val free = freeAxes(bound).map(_.name)
       val summed = all.collect { case SumOver(axis, _) => axis.name }
       val scalars = all.collect { case Var(name) => name }
-      val ranks = (scalars.map(_ -> 0) ++ all.collect { case Indexed(base, axes) => base -> axes.size }).distinct
+      val uses = all.collect {
+        case Indexed(base, axes) => List(base -> axes.size)
+        case Lookup(base, at)    => (base -> at.size) :: at.collect { case Position.From(name, axes) => name -> axes.size }
+      }
+      val ranks = (scalars.map(_ -> 0) ++ uses.flatten).distinct
       val bothWays = free.find(summed.contains).map(i => s"$i is summed over, but also used outside that sum. Use another letter for one of them")
       val asNumber = scalars.find((free ++ summed).contains).map { i =>
         val hint = all.collectFirst(Function.unlift(sumOverSeveral(_, free ++ summed).filter(_.contains(i))))
@@ -412,11 +471,14 @@ object Core:
   private def isTimes(op: String): Boolean = op == "⋅" || op == "×" || op == "*"
 
   private def elaborateSeq(items: Items)(using Data): Result[Core] =
-    sumOf(items).flatMap {
+    // Square brackets only group things, so `p[i, t_i]` is p times something
+    val withoutUnderscore = items.zip(items.drop(1)).collectFirst { case (Symbol(name), BracketGroup("[", "]", ExprSeq(inside))) if inside.contains(Operator(",")) => name }
+    withoutUnderscore.map(name => s"To look up elements of $name, put an underscore before the bracket: ${name}_[...]").toLeft(()).flatMap(_ => sumOf(items)).flatMap {
       case (e, Nil)              => Right(e)
       case (_, Operator(s) :: _) => Left(s"Unexpected operator: $s")
       case (_, rest)             => Left(s"Unexpected trailing elements: ${rest.size}")
     }
+  end elaborateSeq
 
   private def sumOf(items: Items)(using Data): Result[(Core, Items)] =
     def loop(acc: Core, rest: Items): Result[(Core, Items)] = rest match
@@ -469,6 +531,7 @@ object Core:
       case Lit(v)           => Right(alg.fromDouble(v))
       case Var(name)        => lookup(name)
       case Indexed(base, _) => Left(s"$base has indices, which need TensorEvaluator")
+      case Lookup(base, _)  => Left(s"$base has indices, which need TensorEvaluator")
       case SumOver(axis, _) => Left(s"The sum over ${axis.name} needs TensorEvaluator")
       case Index(base, by)  =>
         for

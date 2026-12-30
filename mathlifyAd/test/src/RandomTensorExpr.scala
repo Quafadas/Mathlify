@@ -28,6 +28,32 @@ object RandomTensorExpr:
     }
   end variable
 
+  /** Tensors of positions, with their indices and the index that they are positions of. */
+  private val positions: List[(String, List[String], String)] = List(("s", List("i"), "j"), ("t", List("j"), "i"), ("u", List("i", "j"), "i"), ("n_1", Nil, "j"))
+
+  /** An element of A or S that is looked up on one axis or both. The same index can be used in several places. */
+  private def lookup(scope: List[Axis]): Gen[Core] =
+    def oneOf(name: String) = Gen.oneOf(scope.filter(_.name == name))
+    def place(name: String): Gen[Position] =
+      val from = positions.filter((_, own, of) => of == name && own.forall(o => scope.exists(_.name == o)))
+      val along = Option.when(scope.exists(_.name == name))(oneOf(name).map(Position.Along(_)))
+      val looked = from.map((by, own, _) => own.foldLeft(Gen.const(List.empty[Axis]))((done, o) => Gen.zip(done, oneOf(o)).map(_ :+ _)).map(Position.From(by, _)))
+      Gen.oneOf(looked ++ along).flatMap(identity)
+    end place
+    val possible = List("A", "S").filter(_ => scope.exists(_.name == "i") && scope.exists(_.name == "j"))
+    if possible.isEmpty then variable(scope)
+    else
+      Gen
+        .oneOf(possible)
+        .flatMap(base => variables(base).foldLeft(Gen.const(List.empty[Position]))((done, axis) => Gen.zip(done, place(axis)).map(_ :+ _)).map(at => base -> at))
+        .map { (base, at) =>
+          val along = at.collect { case Position.Along(axis) => axis }
+          if along.size == at.size then Indexed(base, along) else Lookup(base, at)
+          end if
+        }
+    end if
+  end lookup
+
   // Without a gradient, or, for Gamma, not supported yet
   private val functions = UnaryOp.values.toList.filterNot(Set(UnaryOp.Floor, UnaryOp.Ceil, UnaryOp.Sign, UnaryOp.Gamma))
 
@@ -35,7 +61,7 @@ object RandomTensorExpr:
     *   the sums around this expression
     */
   private def expr(depth: Int, scope: List[Axis]): Gen[Core] =
-    if depth == 0 then Gen.frequency(6 -> variable(scope), 1 -> number)
+    if depth == 0 then Gen.frequency(5 -> variable(scope), 2 -> lookup(scope), 1 -> number)
     else
       val sub = Gen.lzy(Gen.choose(0, depth - 1).flatMap(expr(_, scope)))
       Gen.frequency(
@@ -54,7 +80,7 @@ object RandomTensorExpr:
     for
       names <- Gen.oneOf(List("i"), List("j"), List("i", "j"), List("i", "i"))
       over = names.zipWithIndex.map((name, k) => Axis(name, scope.size + 1 + k))
-      l <- variable(over ::: scope)
+      l <- Gen.oneOf(variable(over ::: scope), lookup(over ::: scope))
       r <- variable(over ::: scope)
     yield over.foldRight(Binary(BinaryOp.Mul, l, r): Core)(SumOver(_, _))
 
@@ -82,8 +108,13 @@ object RandomTensorExpr:
 
   val scalar: Gen[Core] = Gen.choose(2, 5).flatMap(sum(_, Nil))
 
+  private val places: Gen[Env] = positions.foldLeft(Gen.const(Map.empty: Env)) { case (rest, (name, own, of)) =>
+    val shape = own.map(sizes)
+    Gen.zip(rest, Gen.listOfN(shape.product, Gen.choose(0, sizes(of) - 1))).map((env, values) => env.updated(name, Tensor.Dense(shape, values.map(_.toDouble).toVector)))
+  }
+
   val env: Gen[Env] =
-    variables.toList.sortBy(_._1).foldLeft(Gen.const(Map.empty: Env)) { case (rest, (name, axes)) =>
+    variables.toList.sortBy(_._1).foldLeft(places) { case (rest, (name, axes)) =>
       val shape = axes.map(sizes)
       Gen.zip(rest, Gen.listOfN(shape.product, Gen.choose(-2.0, 2.0))).map((env, values) => env.updated(name, Tensor.Dense(shape, values.toVector)))
     }
@@ -104,7 +135,16 @@ object RandomTensorExpr:
           case Binary(op, l, r)    => Binary(op, replace(l, part, by), replace(r, part, by))
           case _                   => e
     def free(e: Core, axes: Set[Axis]): Core = e match
-      case Indexed(base, own)  => Indexed(base, own.map(a => if axes.contains(a) then Axis(a.name) else a))
+      case Indexed(base, own) => Indexed(base, own.map(a => if axes.contains(a) then Axis(a.name) else a))
+      case Lookup(base, at)   =>
+        def freed(a: Axis) = if axes.contains(a) then Axis(a.name) else a
+        Lookup(
+          base,
+          at.map {
+            case Position.Along(a)       => Position.Along(freed(a))
+            case Position.From(by, axes) => Position.From(by, axes.map(freed))
+          }
+        )
       case SumOver(axis, body) => SumOver(axis, free(body, axes))
       case Unary(op, arg)      => Unary(op, free(arg, axes))
       case Binary(op, l, r)    => Binary(op, free(l, axes), free(r, axes))

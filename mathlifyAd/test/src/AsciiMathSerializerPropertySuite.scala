@@ -21,7 +21,9 @@ class AsciiMathSerializerPropertySuite extends ScalaCheckSuite:
       number,
       Gen.oneOf("a", "b1", "c_1", "d_max").map(Var(_)),
       Gen.zip(Gen.oneOf("x", "y2"), index).map((name, i) => Indexed(name, List(i))),
-      Gen.zip(Gen.oneOf("A", "W1"), index, index).map((name, i, j) => Indexed(name, List(i, j)))
+      Gen.zip(Gen.oneOf("A", "W1"), index, index).map((name, i, j) => Indexed(name, List(i, j))),
+      Gen.zip(index, index, index).map((i, j, k) => Lookup("L", List(Position.Along(i), Position.From("t3", List(j, k)), Position.From("n_1", Nil)))),
+      index.map(i => Lookup("M4", List(Position.From("s", List(i)))))
     )
     if depth == 0 then leaf
     else
@@ -44,7 +46,16 @@ class AsciiMathSerializerPropertySuite extends ScalaCheckSuite:
     var sums = 0
     def go(e: Core, scope: Map[String, Axis]): Core = e match
       case Indexed(name, axes) => Indexed(name, axes.map(a => scope.getOrElse(a.name, a)))
-      case SumOver(a, body)    =>
+      case Lookup(name, at)    =>
+        def bound(a: Axis) = scope.getOrElse(a.name, a)
+        Lookup(
+          name,
+          at.map {
+            case Position.Along(a)       => Position.Along(bound(a))
+            case Position.From(by, axes) => Position.From(by, axes.map(bound))
+          }
+        )
+      case SumOver(a, body) =>
         sums += 1
         val axis = Axis(a.name, sums)
         SumOver(axis, go(body, scope.updated(a.name, axis)))

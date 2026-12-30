@@ -1,7 +1,7 @@
 package mathlify
 
 import VecxtBackend.given
-import vecxt.all.NDArray
+import vecxt.all.*
 
 /** The network of Andrej Karpathy's makemore lectures, which learns to continue names one letter at a time. */
 class MakemoreSuite extends munit.FunSuite:
@@ -43,6 +43,20 @@ class MakemoreSuite extends munit.FunSuite:
   private def number(a: Ranked[NDArray[Double], 0]): Double = a.value.data(0)
 
   private val data = (y = y, n = count)
+
+  test("looking letters up by position is the same as multiplying by 0s and 1s") {
+    val lookUp = layer("E_itd = C_[x_(i t), d]", input = "x")
+    val byPosition = layer("L = sum_i (log(sum_c e^(z_ic)) - z_[i, y_i]) / n", input = "z")
+    val places = Positions(examples(3).map(_._1.map(letters.indexOf(_)))*)
+    val targets = Positions(examples(0).map(e => letters.indexOf(e._2))*)
+    val net = lookUp >> hidden >> tanh >> logits
+    val params = right(net.random(places)((x = letters.size, d = 4), (k = 10), (c = letters.size)))
+    val g = right(net.gradient(byPosition)(places, params, (y = targets, n = count)))
+    val expected = right((embedding >> hidden >> tanh >> logits).gradient(crossEntropy)(x, params, data))
+    assertEqualsDouble(number(g.loss), number(expected.loss), 1e-12)
+    g.partials(0).C.value.toArray.zip(expected.partials(0).C.value.toArray).foreach((a, b) => assertEqualsDouble(a, b, 1e-12))
+    g.partials(1).W.value.toArray.zip(expected.partials(1).W.value.toArray).foreach((a, b) => assertEqualsDouble(a, b, 1e-12))
+  }
 
   test("a hidden layer") {
     val net = embedding >> hidden >> tanh >> logits

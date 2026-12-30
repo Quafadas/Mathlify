@@ -31,11 +31,13 @@ object LayerMacro:
       val (names, types) = fields.unzip
       TypeRepr.of[NamedTuple.NamedTuple].appliedTo(List(tuple(names.map(name => ConstantType(StringConstant(name)))), tuple(types)))
     end named
-    def ranks(all: List[(String, Int)]) = named(all.map((name, rank) => (name, int(rank))))
+    def ranks(all: List[(String, Int)]) = named(all.map { (name, rank) =>
+      (name, if formula.positions(name) then TypeRepr.of[Positions].appliedTo(int(rank)) else int(rank))
+    })
     // Nothing for a layer without any
     val params = tuple(Option.when(formula.params.nonEmpty)(ranks(formula.params)).toList)
     val sizes = tuple(Option.when(formula.free.nonEmpty)(named(formula.free.map((name, _) => (name, TypeRepr.of[Int])))).toList)
-    (ranks(formula.inputs).asType, ranks(List(formula.output -> formula.outputRank)).asType, params.asType, sizes.asType).runtimeChecked match
+    (ranks(formula.inputs).asType, named(List(formula.output -> int(formula.outputRank))).asType, params.asType, sizes.asType).runtimeChecked match
       case ('[i], '[o], '[type p <: Tuple; p], '[type s <: Tuple; s]) => '{ Layer.fromFormula[i, o, p, s]($text, ${ Expr(inputs) }) }
     end match
   end impl

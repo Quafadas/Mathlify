@@ -25,6 +25,9 @@ private[mathlify] case class Formula(
   def output: String = lines.last.name.getOrElse("")
   def outputRank: Int = lines.last.indices.size
 
+  /** The variables that hold positions, such as the t of `p_[i, t_i]`. */
+  def positions: Set[String] = lines.flatMap(line => Core.positions(line.expr)).toSet
+
   /** The indices of a variable where it is first used. */
   def indicesOf(name: String): List[String] = lines.flatMap(line => variables(line.expr)).collectFirst { case (`name`, axes) => axes.map(_.name) }.getOrElse(Nil)
 
@@ -76,6 +79,14 @@ private[mathlify] case class Formula(
       case Binary(op, l, r)    => Binary(op, go(l), go(r))
       case Lit(_)              => e
       case Index(base, by)     => Index(f(base), f(by))
+      case Lookup(base, at)    =>
+        Lookup(
+          f(base),
+          at.map {
+            case Position.From(name, axes) => Position.From(f(name), axes)
+            case along                     => along
+          }
+        )
     lines.map(line => Line(line.name.map(f), line.indices, go(line.expr)))
   end rename
 end Formula
@@ -109,7 +120,9 @@ private[mathlify] object Formula:
         .map(axis => s"The size of index ${axis.name} is not known, as no tensor has it")
         .toLeft(())
       indices = uses.flatMap(vars => vars.flatMap(_._2).distinct.map(axis => axis.name -> vars.flatMap(placesOf(_, _)(axis)).toSet))
-      groups = indices.map(_._2).foldLeft(List.empty[Set[Place]]) { (groups, places) =>
+      // What a variable is a position in has the same size everywhere, which is called after the variable
+      looked = lines.flatMap(line => Core.positions(line.expr)).distinct.map(name => name -> uses.flatten.flatMap(placesOf(_, _)(lookedUpBy(name))).toSet)
+      groups = (indices ++ looked).map(_._2).foldLeft(List.empty[Set[Place]]) { (groups, places) =>
         val (same, other) = groups.partition(_.exists(places))
         other :+ same.foldLeft(places)(_ ++ _)
       }
@@ -133,15 +146,24 @@ private[mathlify] object Formula:
 
   private def shapeOf[A](name: String, rank: Int)(size: Place => A): List[A] = List.tabulate(rank)(k => size((name, k)))
 
+  /** Stands for an index on the axes that a variable is a position on. */
+  private def lookedUpBy(name: String): Axis = Axis(name, -2)
+
   /** Each use of a variable, with its indices. */
   def variables(expr: Core): List[(String, List[Axis])] = expr match
     case Lit(_)              => Nil
     case Var(name)           => List(name -> Nil)
     case Indexed(base, axes) => List(base -> axes)
     case SumOver(_, body)    => variables(body)
-    case Index(_, _)         => Nil // only for names declared as data, which there are none of
-    case Unary(_, arg)       => variables(arg)
-    case Binary(_, l, r)     => variables(l) ++ variables(r)
+    case Lookup(base, at)    =>
+      val axes = at.map {
+        case Position.Along(axis)   => axis
+        case Position.From(name, _) => lookedUpBy(name)
+      }
+      (base -> axes) :: at.collect { case Position.From(name, own) => name -> own }
+    case Index(_, _)     => Nil // only for names declared as data, which there are none of
+    case Unary(_, arg)   => variables(arg)
+    case Binary(_, l, r) => variables(l) ++ variables(r)
 
   private def summed(expr: Core): List[Axis] = expr match
     case SumOver(axis, body) => axis :: summed(body)

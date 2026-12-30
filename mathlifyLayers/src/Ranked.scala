@@ -28,8 +28,13 @@ object Ranked:
   sealed trait Together[V, In, R]
   object Together:
     given last: [In, N] => Together[Ranked[In, N] *: EmptyTuple, In, N *: EmptyTuple] = new Together {}
+    given lastPositions: [In, T, N] => TensorBackend[In, T] => Together[Positions[N] *: EmptyTuple, In, Positions[N] *: EmptyTuple] = new Together {}
+    given morePositions: [In, N, V <: Tuple, R <: Tuple] => Together[V, In, R] => Together[Positions[N] *: V, In, Positions[N] *: R] = new Together {}
     given more: [In, N, V <: Tuple, R <: Tuple] => Together[V, In, R] => Together[Ranked[In, N] *: V, In, N *: R] = new Together {}
   end Together
+
+  /** The input of a layer that takes positions. They don't say what the arrays of the other layers are, so that is what the backend in scope has. */
+  given positions: [In, T, N] => TensorBackend[In, T] => Conversion[Positions[N], Ranked[In, Positions[N]]] = positions => positions
 
   /** The inputs of a layer that has several. */
   given together: [In, Names <: Tuple, V <: Tuple, R <: Tuple] => Together[V, In, R] => Conversion[NamedTuple[Names, V], Ranked[In, NamedTuple[Names, R]]] =

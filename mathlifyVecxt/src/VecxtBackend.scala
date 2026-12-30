@@ -195,6 +195,69 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
     end if
   end scatter
 
+  def gather(a: Named, axis: Axis, at: Named): Either[String, Named] =
+    val size = a.array.shape(a.axes.indexOf(axis))
+    at.array.toArray.find(v => !(v >= 0 && v < size && v == v.toInt)).map(TensorEvaluator.inWords).toLeft {
+      val rest = a.axes.filterNot(_ == axis)
+      val axes = rest ++ at.axes.filterNot(rest.contains)
+      val sizes = (at.axes.zip(at.array.shape) ++ a.axes.zip(a.array.shape)).toMap
+      val shape = axes.map(sizes)
+      val elements = new Array[Double](shape.product)
+      val (from, by, step) = (a.array.data, at.array.data, steps(a)(axis))
+      var next = 0
+      walk(shape.toArray, axes.map(steps(a)).toArray, axes.map(steps(at)).toArray, a.array.offset, at.array.offset) { (i, j) =>
+        elements(next) = from(i + by(j).toInt * step)
+        next += 1
+      }
+      Named(axes, stored(shape, elements))
+    }
+  end gather
+
+  def spread(a: Named, axis: Axis, size: Int, at: Named, over: List[Axis]): Named =
+    val sizes = a.axes.zip(a.array.shape).toMap
+    val kept = a.axes.filterNot(over.contains)
+    val shape = kept.map(sizes) :+ size
+    val elements = new Array[Double](shape.product)
+    // Where to add an element: how far a step along each axis goes in the result
+    val strides = shape.scanLeft(1)(_ * _)
+    val target = kept.zip(strides).toMap.withDefaultValue(0)
+    val step = strides(kept.size)
+    val from = a.array.toArray // in the order of the walk
+    val by = at.array.data
+    var next = 0
+    walk(a.array.shape, a.axes.map(target).toArray, a.axes.map(steps(at)).toArray, 0, at.array.offset) { (i, j) =>
+      elements(i + by(j).toInt * step) += from(next)
+      next += 1
+    }
+    Named(kept :+ axis, stored(shape, elements))
+  end spread
+
+  /** How far a step along an axis goes in the data of `a`, which is constant along any that it doesn't have. */
+  private def steps(a: Named): Map[Axis, Int] = a.axes.zip(a.array.strides).toMap.withDefaultValue(0)
+
+  /** Visit every position of an array of this shape, with the first axis varying fastest, giving where that is in two others that are lined up with it. */
+  private inline def walk(shape: Array[Int], stepsA: Array[Int], stepsB: Array[Int], startA: Int, startB: Int)(inline visit: (Int, Int) => Unit): Unit =
+    val at = new Array[Int](shape.length)
+    var (a, b, left) = (startA, startB, shape.product)
+    while left > 0 do
+      visit(a, b)
+      left -= 1
+      var (k, carry) = (0, true)
+      while carry && k < shape.length do
+        at(k) += 1
+        a += stepsA(k)
+        b += stepsB(k)
+        carry = at(k) == shape(k)
+        if carry then
+          a -= shape(k) * stepsA(k)
+          b -= shape(k) * stepsB(k)
+          at(k) = 0
+          k += 1
+        end if
+      end while
+    end while
+  end walk
+
   def ifLess(a: Named, b: Named, yes: Named, no: Named): Named = choose(a, b, yes, no)(_ < _)
   def ifEqual(a: Named, b: Named, yes: Named, no: Named): Named = choose(a, b, yes, no)(_ =:= _)
 
