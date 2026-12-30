@@ -147,6 +147,55 @@ class CoreSuite extends FunSuite:
     assertEquals(ascii("p_[i, t_i] + t_i").map(e => (Core.freeVars(e), Core.positions(e))), Right((List("p", "t"), List("t"))))
   }
 
+  test("counting") {
+    val (n, m) = (Axis("n"), Axis("m"))
+    assertEquals(ascii("count_n"), Right(Count(List(n))))
+    List("count_nm", "count_(nm)", "count_(n m)", "count_(n, m)").foreach(s => assertEquals(ascii(s), Right(Count(List(n, m))), s))
+    assertEquals(ascii("count_n^2"), Right(Binary(BinaryOp.Pow, Count(List(n)), Lit(2))))
+    assertEquals(ascii("2^count_n"), Right(Binary(BinaryOp.Pow, Lit(2), Count(List(n)))))
+    assertEquals(ascii("x_n / count_n").map(e => (Core.freeAxes(e), Core.freeVars(e))), Right((List(n), List("x"))))
+    assertEquals(ascii("sum_n x_n / count_n").map(Core.counts), Right(List(Axis("n", 1))))
+    assertEquals(ascii("(sum_n x_n) / count_n").map(Core.counts), Right(List(n)))
+    // Still the variables c, o, u, n and t
+    assertEquals(ascii("count").map(Core.freeVars), Right(List("c", "o", "u", "n", "t")))
+    assertEquals(ascii("count(x_i)"), Left("To count, write only the index, below the word: count_i, or count_ij for all pairs"))
+    assertEquals(ascii("count_1"), Left("Only indices can be counted, as in count_i or count_ij"))
+    assertEquals(ascii("count_nn"), Left("n is there twice in count_nn"))
+  }
+
+  test("a function next to a / or with a power") {
+    List(
+      "log(x)/2" -> "(log(x))/2",
+      "log (x) / 2" -> "(log(x))/2",
+      "2 log(x) / 3" -> "2 * ((log(x))/3)",
+      "1/log(x)" -> "1/(log(x))",
+      "log(x)/log(y) + 1" -> "(log(x))/(log(y)) + 1",
+      "log_2(x)/3" -> "(log_2(x))/3",
+      "max(x, y)/min(x, y)" -> "(max(x, y))/(min(x, y))",
+      "mod(x, y)/2" -> "(mod(x, y))/2",
+      "log(x)^2" -> "(log(x))^2",
+      "log(x)^2/3" -> "((log(x))^2)/3",
+      "1/log(x)^2" -> "1/((log(x))^2)",
+      "x/y(z)" -> "(x/y) * z",
+      "sum_i log (s_i + 1e-8) / count_i" -> "sum_i ((log(s_i + 0.00000001))/count_i)"
+    ).foreach { (written, meant) =>
+      assert(ascii(written).isRight, s"$written: ${ascii(written)}")
+      assertEquals(ascii(written), ascii(meant), written)
+    }
+    // mod between two values is not a call
+    assertEquals(ascii("x mod (y)/2"), Right(Binary(BinaryOp.Mod, Var("x"), Binary(BinaryOp.Div, Var("y"), Lit(2)))))
+  }
+
+  test("numbers with an exponent") {
+    List("1e-8" -> 1e-8, "2.5e-3" -> 2.5e-3, "1e3" -> 1e3, "1E+2" -> 1e2).foreach((s, v) => assertEquals(ascii(s), Right(Lit(v)), s))
+    assertEquals(ascii("x + 1e-8"), Right(Binary(BinaryOp.Add, Var("x"), Lit(1e-8))))
+    // e is still a number elsewhere
+    assertEquals(ascii("2e^x"), Right(Binary(BinaryOp.Mul, Lit(2), Binary(BinaryOp.Pow, Lit(math.E), Var("x")))))
+    assertEquals(ascii("2e"), Right(Binary(BinaryOp.Mul, Lit(2), Lit(math.E))))
+    assertEquals(ascii("1 e - 8"), Right(Binary(BinaryOp.Sub, Binary(BinaryOp.Mul, Lit(1), Lit(math.E)), Lit(8))))
+    assertEquals(ascii("2e3_i").map(Core.freeVars), Right(List("e3")))
+  }
+
   test("lookups that can't be understood") {
     List(
       "p[i, t_i]" -> "To look up elements of p, put an underscore before the bracket: p_[...]",

@@ -61,6 +61,7 @@ class VecxtBackendSuite extends ScalaCheckSuite:
       "sum_j A_ij S_ki",
       "x_i y_j",
       "sum_l x_i",
+      "(sum_i A_ij) / count_ij - count_j",
       "max(A_ij, x_j mod k)",
       "floor(x_i/k) + x_i!",
       "A_i",

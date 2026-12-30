@@ -90,6 +90,7 @@ object AsciiMathSerializer:
     case Lit(v)                      => s"(-${number(-v)})"
     case Var(name)                   => variable(name)
     case Indexed(name, axes)         => indexed(name, axes.map(_.name))
+    case Count(axes)                 => indexed("count", axes.map(_.name))
     case Index(base, by)             => s"${base}_$by"
     case Lookup(name, at)            =>
       val places = at.map {

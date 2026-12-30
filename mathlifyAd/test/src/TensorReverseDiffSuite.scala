@@ -145,6 +145,14 @@ class TensorReverseDiffSuite extends ScalaCheckSuite:
     assertEquals(rows.partials("A"), Tensor.matrix(Seq(2.0, 2.0, 2.0), Seq(6.0, 6.0, 6.0)))
   }
 
+  test("counting has no gradient, but scales others") {
+    assertEquals(reverse("(sum_i x_i) / count_i").map(_.partials), Right(Map[String, Tensor[Double]]("x" -> Tensor.vector(1.0 / 3, 1.0 / 3, 1.0 / 3))))
+    check("sum_i x_i^2 count_i")("x" -> Tensor.vector(values(env("x")).map(6 * _)*))
+    val variance = "sum_i (x_i - (sum_m x_m) / count_m)^2 / count_i"
+    val mean = values(env("x")).sum / 3
+    check(variance)("x" -> Tensor.vector(values(env("x")).map(v => 2 * (v - mean) / 3)*))
+  }
+
   test("there is no gradient by positions") {
     assertEquals(
       reverse("sum_i A_[i, t_i]", looking, wrt = Some(Set("t"))),

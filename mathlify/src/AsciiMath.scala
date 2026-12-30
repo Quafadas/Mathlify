@@ -79,9 +79,13 @@ object AsciiMath:
             val fracSym = getSymbol(s1)
             if fracSym.exists(s => s.ttype == INFIX && s.input == "/") then
               val rest1 = skipWS(s1.substring(1))
-              val (arg2Opt, rest2) = parseIexpr(rest1, depth)
+              val (arg2Opt, afterArg2) = parseIexpr(rest1, depth)
               val arg2 = arg2Opt.getOrElse(fail("There is nothing after /"))
-              result = result :+ Fraction(stripBrackets(node), stripBrackets(arg2))
+              // In log(x)/log(y), the functions are part of the fraction, and not only their arguments
+              val (before, top) = result.lastOption.flatMap(applied(_, node)).fold((result, node))((result.init, _))
+              val next = if skipWS(afterArg2).startsWith("(") && Core.AppliedFunction.isFunction(arg2) then parseIexpr(afterArg2, depth) else (None, afterArg2)
+              val (bottom, rest2) = next._1.flatMap(applied(arg2, _)).fold((arg2, afterArg2))((_, next._2))
+              result = before :+ Fraction(stripBrackets(top), stripBrackets(bottom))
               current = rest2
             else
               result = result :+ node
@@ -92,6 +96,12 @@ object AsciiMath:
     end while
     (result, current)
   end parseExpr
+
+  /** `f(x)` or `f(x)^2` as one expression, if f is a known function and the argument is in brackets. */
+  private def applied(f: MathExpr[Double], arg: MathExpr[Double]): Option[MathExpr[Double]] =
+    val both = List(f, arg)
+    Option.when(Core.AppliedFunction.unapply(both).isDefined)(ExprSeq(both))
+  end applied
 
   // ── Grammar: I -> S (_ S (^ S)? | ^ S (_ S)?)?  ─────────────────────────
 
@@ -172,8 +182,12 @@ object AsciiMath:
 
   /** What follows `^` or `_`, here called `sign`. */
   private def parseScript(sign: String, str: String, depth: Int)(using Failure): (MathExpr[Double], String) =
-    val (argOpt, rest) = parseSexpr(str, depth)
-    (stripBrackets(argOpt.getOrElse(fail(s"There is nothing after $sign"))), rest)
+    parseSexpr(str, depth) match
+      // Its index belongs to it, while that of `x^y_i` belongs to x
+      case (Some(count @ Operator("count")), rest) =>
+        val (indices, after) = parseSubscript(count, skipWS(rest.substring(1)), depth)
+        (Subscript(count, indices), after)
+      case (argOpt, rest) => (stripBrackets(argOpt.getOrElse(fail(s"There is nothing after $sign"))), rest)
   end parseScript
 
   // ── Runs of letters as subscripts ─────────────────────────────────────────
@@ -206,7 +220,7 @@ object AsciiMath:
 
   /** Anything but an operator, except that Greek capitals such as Γ are operators in the symbol table. */
   private def takesIndices(base: MathExpr[Double]): Boolean = base match
-    case Operator(s) => s.length == 1 && isGreek(s.head)
+    case Operator(s) => s == "count" || (s.length == 1 && isGreek(s.head))
     case _           => true
 
   /** The letters in `(ij)` or `{ij}`, or nothing if there is anything else between the brackets. */
@@ -252,6 +266,12 @@ object AsciiMath:
   private def parseSexpr(str: String, depth: Int)(using Failure): (Option[MathExpr[Double]], String) =
     val s = skipWS(str)
     if s.isEmpty then return (None, s)
+    end if
+
+    // Only with an index below it, as it is not a word of standard AsciiMath
+    if s.startsWith("count_") then return (Some(Operator("count")), s.substring(5))
+    end if
+    if s.startsWith("count(") then fail("To count, write only the index, below the word: count_i, or count_ij for all pairs")
     end if
 
     getSymbol(s) match
@@ -478,23 +498,19 @@ object AsciiMath:
     case ExprSeq(es) => es.map(extractText).mkString
     case _           => ""
 
+  private val Decimal = """[0-9]+(\.[0-9]+)?""".r
+
+  /** `1e-8`, without spaces. Standard AsciiMath reads that as 1 times e minus 8, which nobody means. */
+  private val Scientific = """[0-9]+(\.[0-9]+)?[eE][+-]?[0-9]+""".r
+
   private def getNumberOrChar(str: String): Option[(MathExpr[Double], String)] =
     if str.isEmpty then None
     else
       val c = str.head
       if c.isDigit then
-        var i = 1
-        while i < str.length && str(i).isDigit do i += 1
-        end while
-        if i < str.length && str(i) == '.' then
-          var j = i + 1
-          while j < str.length && str(j).isDigit do j += 1
-          end while
-          if j > i + 1 then Some((Number(str.substring(0, j).toDouble), str.substring(j)))
-          else Some((Number(str.substring(0, i).toDouble), str.substring(i)))
-          end if
-        else Some((Number(str.substring(0, i).toDouble), str.substring(i)))
-        end if
+        // 2e3_i is 2 times the tensor e3, and 2e^x has no digits after the e
+        val text = Scientific.findPrefixOf(str).filterNot(n => str.startsWith("_", n.length)).orElse(Decimal.findPrefixOf(str)).getOrElse(c.toString)
+        Some((Number(text.toDouble), str.substring(text.length)))
       else if c.isLetter then Some((Symbol(c.toString), str.substring(1)))
       else Some((Operator(c.toString), str.substring(1)))
       end if

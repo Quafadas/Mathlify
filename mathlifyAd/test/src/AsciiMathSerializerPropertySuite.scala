@@ -23,6 +23,7 @@ class AsciiMathSerializerPropertySuite extends ScalaCheckSuite:
       Gen.zip(Gen.oneOf("x", "y2"), index).map((name, i) => Indexed(name, List(i))),
       Gen.zip(Gen.oneOf("A", "W1"), index, index).map((name, i, j) => Indexed(name, List(i, j))),
       Gen.zip(index, index, index).map((i, j, k) => Lookup("L", List(Position.Along(i), Position.From("t3", List(j, k)), Position.From("n_1", Nil)))),
+      Gen.zip(index, index).map((i, j) => Count(List(i, j).distinct)),
       index.map(i => Lookup("M4", List(Position.From("s", List(i)))))
     )
     if depth == 0 then leaf
@@ -55,6 +56,7 @@ class AsciiMathSerializerPropertySuite extends ScalaCheckSuite:
             case Position.From(by, axes) => Position.From(by, axes.map(bound))
           }
         )
+      case Count(axes)      => Count(axes.map(a => scope.getOrElse(a.name, a)))
       case SumOver(a, body) =>
         sums += 1
         val axis = Axis(a.name, sums)

@@ -114,6 +114,7 @@ object LatexSerializer:
     case Lit(v)                      => s"\\left(-${atom(Lit(-v))}\\right)"
     case Var(name)                   => indexed(name, Nil)
     case Indexed(name, axes)         => indexed(name, axes.map(_.name))
+    case Count(axes)                 => s"\\operatorname{count}_{${axes.map(_.name).mkString(" ")}}"
     case Lookup(name, at)            =>
       val places = at.map {
         case Position.Along(axis)    => axis.name

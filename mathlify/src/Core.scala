@@ -23,6 +23,11 @@ enum Core:
   /** `sum_i body`. Only a written sum adds anything up: a repeated index alone does not. */
   case SumOver(axis: Core.Axis, body: Core)
 
+  /** How many positions an index has, or several together: `count_n` is the N of a mean, and `count_ij` the number of pairs. An axis with binder 0 stands for whatever is called
+    * that in the same expression. See [[Core.counted]].
+    */
+  case Count(axes: List[Core.Axis])
+
   /** `slope_sex` where `sex` is declared to be data: look up `base` at the position(s) given by the variable `by`. */
   case Index(base: String, by: String)
   case Unary(op: Core.UnaryOp, arg: Core)
@@ -138,8 +143,15 @@ object Core:
   /** Matches a known function applied to a bracketed argument at the start of a sequence, e.g. `sin (x) ...` or `log_2 (x) ...`, giving the call and the rest. */
   private[mathlify] object AppliedFunction:
     def unapply[A](items: List[MathExpr[A]]): Option[(MathExpr[A], List[MathExpr[A]])] = items match
-      case head :: BracketGroup("(", ")", arg) :: rest => apply(head, arg).map((_, rest))
-      case _                                           => None
+      case head :: BracketGroup("(", ")", arg) :: rest                     => apply(head, arg).map((_, rest))
+      case head :: Superscript(BracketGroup("(", ")", arg), power) :: rest => apply(head, arg).map(call => (Superscript(call, power), rest))
+      case _                                                               => None
+
+    /** Whether this can be applied, to one argument or two. */
+    def isFunction(function: MathExpr[Double]): Boolean =
+      val x: MathExpr[Double] = Symbol("x")
+      apply(function, x).orElse(apply(function, ExprSeq(List(x, Operator(","), x)))).isDefined
+    end isFunction
 
     private def apply[A](function: MathExpr[A], arg: MathExpr[A]): Option[MathExpr[A]] = function match
       case Operator(f) if UnaryOp.isFunction(f) => Some(FunctionCall(f, List(arg)))
@@ -227,6 +239,7 @@ object Core:
   def freeVars(expr: Core): List[String] =
     def go(e: Core): List[String] = e match
       case Lit(_)           => Nil
+      case Count(_)         => Nil
       case Var(name)        => List(name)
       case Indexed(base, _) => List(base)
       case SumOver(_, body) => go(body)
@@ -236,6 +249,28 @@ object Core:
       case Binary(_, l, r)  => go(l) ++ go(r)
     go(expr).distinct
   end freeVars
+
+  /** The axes that `axis` of a [[Core.Count]] stands for, out of those that have a size. If it isn't one of them itself, as in `(sum_n x_n) / count_n`, they are those with its
+    * name.
+    */
+  private[mathlify] def counted(axis: Axis, sized: Iterable[Axis]): List[Axis] =
+    val named = sized.filter(other => other.name == axis.name && other.binder >= 0).toList.distinct
+    if named.contains(axis) then List(axis) else named
+    end if
+  end counted
+
+  /** Every index that `expr` counts. */
+  def counts(expr: Core): List[Axis] =
+    def go(e: Core): List[Axis] = e match
+      case Count(axes)      => axes
+      case SumOver(_, body) => go(body)
+      case Unary(_, arg)    => go(arg)
+      case Binary(_, l, r)  => go(l) ++ go(r)
+      case _                => Nil
+    go(expr).distinct
+  end counts
+
+  private[mathlify] def nothingToCount(name: String): String = s"There is nothing for count_$name to count, as nothing else on the line has the index $name"
 
   /** The tensors that `expr` takes positions from, such as the t of `p_[i, t_i]`. */
   def positions(expr: Core): List[String] =
@@ -251,9 +286,9 @@ object Core:
   /** The indices that are not summed over, in order of first appearance. They are the axes of the result, so an expression without any is a scalar. */
   def freeAxes(expr: Core): List[Axis] =
     def go(e: Core): List[Axis] = e match
-      case Lit(_) | Var(_) | Index(_, _) => Nil
-      case Indexed(_, axes)              => axes
-      case Lookup(_, at)                 =>
+      case Lit(_) | Var(_) | Index(_, _) | Count(_) => Nil
+      case Indexed(_, axes)                         => axes
+      case Lookup(_, at)                            =>
         at.flatMap {
           case Position.Along(axis)   => List(axis)
           case Position.From(_, axes) => axes
@@ -341,10 +376,14 @@ object Core:
         yield Unary(op, a)
 
   private def subscript(base: MathExpr[Double], sub: MathExpr[Double])(using data: Data): Result[Core] = (base, sub) match
-    case (Style(_, b), _)                          => subscript(b, sub)
-    case (Color(_, b), _)                          => subscript(b, sub)
-    case (Constant(b), _)                          => subscript(Symbol(b), sub) // MathParser's e
-    case (Operator("∑"), _)                        => Left("A sum has no limits here, as in sum_i x_i. It runs over the whole of the index")
+    case (Style(_, b), _)       => subscript(b, sub)
+    case (Color(_, b), _)       => subscript(b, sub)
+    case (Constant(b), _)       => subscript(Symbol(b), sub) // MathParser's e
+    case (Operator("∑"), _)     => Left("A sum has no limits here, as in sum_i x_i. It runs over the whole of the index")
+    case (Operator("count"), _) =>
+      axisNames(sub).toRight("Only indices can be counted, as in count_i or count_ij").flatMap { names =>
+        names.diff(names.distinct).headOption.map(i => s"$i is there twice in count_${names.mkString}").toLeft(Count(names.map(Axis(_))))
+      }
     case (Symbol("sum"), _)                        => Left("Sums can only be written in AsciiMath")
     case (Symbol(b), Number(n)) if n.isWhole       => Right(Var(s"${b}_${n.toLong}"))
     case (Symbol(b), TextNode(t)) if data.names(t) => Right(Index(b, t))
@@ -403,6 +442,7 @@ object Core:
             }
           )
         )
+      case Count(axes)                  => Right(Count(axes.map(a => scope.getOrElse(a.name, a))))
       case SumOver(Axis(name, _), body) =>
         if scope.contains(name) then Left(s"$name is already being summed over")
         else
@@ -530,6 +570,7 @@ object Core:
     def go(e: Core): Result[A] = e match
       case Lit(v)           => Right(alg.fromDouble(v))
       case Var(name)        => lookup(name)
+      case Count(_)         => Left("Counting needs TensorEvaluator")
       case Indexed(base, _) => Left(s"$base has indices, which need TensorEvaluator")
       case Lookup(base, _)  => Left(s"$base has indices, which need TensorEvaluator")
       case SumOver(axis, _) => Left(s"The sum over ${axis.name} needs TensorEvaluator")
