@@ -4,17 +4,18 @@ import Core.*
 
 /** The formula of one layer, and how the sizes of everything in it are related. The macro checks it with [[Formula.parse]] too, so it is known to be valid when the program runs.
   *
+  * @param inputs
+  *   the inputs, each with its number of indices
   * @param params
   *   the parameters, each with its number of indices
   * @param groups
   *   axes that have the same size because they are written with the same index somewhere, such as the columns of W and the length of x in `W_kj x_j`
   * @param free
-  *   a name for each group whose size the input doesn't give
+  *   a name for each group whose size the inputs don't give
   */
 private[mathlify] case class Formula(
     lines: List[Line],
-    input: String,
-    inputRank: Int,
+    inputs: List[(String, Int)],
     params: List[(String, Int)],
     groups: List[Set[Formula.Place]],
     free: List[(String, Set[Formula.Place])]
@@ -24,18 +25,23 @@ private[mathlify] case class Formula(
   def output: String = lines.last.name.getOrElse("")
   def outputRank: Int = lines.last.indices.size
 
+  /** The indices of a variable where it is first used. */
+  def indicesOf(name: String): List[String] = lines.flatMap(line => variables(line.expr)).collectFirst { case (`name`, axes) => axes.map(_.name) }.getOrElse(Nil)
+
   /** Compare the sizes of the arrays before computing anything.
     *
     * @param in
-    *   the shape of the input, where known
-    * @param source
-    *   where the input comes from, such as "layer 1 makes"
+    *   the shape of each input, where known
+    * @param sources
+    *   where each input comes from, such as "layer 1 makes"
     * @return
     *   every mismatch, and the shape of the output, without the sizes that are in doubt
     */
-  def check(in: List[Option[Int]], source: String, shapes: Map[String, List[Int]]): (List[String], List[Option[Int]]) =
+  def check(in: List[List[Option[Int]]], sources: List[String], shapes: Map[String, List[Int]]): (List[String], List[Option[Int]]) =
     val sized: List[(Place, Int, String)] =
-      in.zipWithIndex.collect { case (Some(size), k) => ((input, k), size, s"$source ${count(size, k, in.size)}") } ++
+      inputs.lazyZip(in).lazyZip(sources).toList.flatMap { case ((name, _), shape, source) =>
+        shape.zipWithIndex.collect { case (Some(size), k) => ((name, k), size, s"$source ${count(size, k, shape.size)}") }
+      } ++
         params.flatMap((name, rank) => shapes(name).zipWithIndex.map((size, k) => ((name, k), size, s"$name has ${count(size, k, rank)}")))
     val found = groups.map { group =>
       val here = sized.filter((place, _, _) => group(place))
@@ -45,9 +51,11 @@ private[mathlify] case class Formula(
     (found.flatMap(_._2), shapeOf(output, outputRank)(place => found.find(_._1(place)).flatMap(_._3)))
   end check
 
-  /** The shape of every parameter and of the output, given the input and the free sizes. */
-  def shapes(in: List[Int], sizes: List[Int]): (List[List[Int]], List[Int]) =
-    val known = in.zipWithIndex.map((size, k) => (input, k) -> size) ++ free.zip(sizes).map { case ((_, group), size) => group.head -> size }
+  /** The shape of every parameter and of the output, given those of the inputs and the free sizes. */
+  def shapes(in: List[List[Int]], sizes: List[Int]): (List[List[Int]], List[Int]) =
+    val known = inputs.zip(in).flatMap { case ((name, _), shape) => shape.zipWithIndex.map((size, k) => (name, k) -> size) } ++ free.zip(sizes).map { case ((_, group), size) =>
+      group.head -> size
+    }
     def size(place: Place): Int = known.collectFirst { case (p, size) if groups.exists(g => g(p) && g(place)) => size }.get
     (params.map(shapeOf(_, _)(size)), shapeOf(output, outputRank)(size))
   end shapes
@@ -70,12 +78,16 @@ private[mathlify] object Formula:
   /** An axis of a variable, counting from 0. */
   type Place = (String, Int)
 
-  def parse(text: String, input: String): Either[String, Formula] =
+  def parse(text: String, inputs: List[String]): Either[String, Formula] =
     for
-      lines <- Line.parse(text)
-      used = Line.freeVars(lines)
-      _ <- Either.cond(used.contains(input), (), s"The input $input is not used in the formula")
-      _ <- Either.cond(lines.last.name.nonEmpty, (), "The last line needs a name for the output, as in h_k = tanh(x_k)")
+      written <- Line.parse(text)
+      used = Line.freeVars(written)
+      _ <- Either.cond(inputs.nonEmpty, (), "A layer needs an input")
+      _ <- inputs.find(!used.contains(_)).map(input => s"The input $input is not used in the formula").toLeft(())
+      _ <- inputs.diff(inputs.distinct).headOption.map(input => s"The input $input is there twice").toLeft(())
+      lines <- written match
+        case List(Line(None, indices, expr)) => Right(List(Line(Some(unnamed), indices, expr)))
+        case _                               => Either.cond(written.last.name.nonEmpty, written, "The last of several lines needs a name for the output, as in h_k = tanh(x_k)")
       uses = lines.map(line => variables(line.expr) ++ line.name.map(_ -> line.axes))
       ranks <- uses.flatten.foldLeft[Either[String, Map[String, Int]]](Right(Map.empty)) { case (acc, (name, axes)) =>
         acc.flatMap { ranks =>
@@ -97,7 +109,7 @@ private[mathlify] object Formula:
       }
       // In the order that they are written
       ordered = indices.flatMap((_, places) => groups.find(_.exists(places))).distinct
-      free <- ordered.filterNot(_.exists(_._1 == input)).foldLeft[Either[String, List[(String, Set[Place])]]](Right(Nil)) { (acc, group) =>
+      free <- ordered.filterNot(_.exists((name, _) => inputs.contains(name))).foldLeft[Either[String, List[(String, Set[Place])]]](Right(Nil)) { (acc, group) =>
         acc.flatMap { done =>
           val letters = indices.collect { case (letter, places) if places.exists(group) => letter }.distinct
           letters
@@ -106,14 +118,17 @@ private[mathlify] object Formula:
             .toRight(s"Index ${letters.head} is used for two sizes that have nothing to do with each other. Use another letter for one of them")
         }
       }
-    yield Formula(lines, input, ranks(input), used.filterNot(_ == input).map(name => name -> ranks(name)), ordered, free)
+    yield Formula(lines, inputs.map(name => name -> ranks(name)), used.filterNot(inputs.contains).map(name => name -> ranks(name)), ordered, free)
+
+  /** The name of an output that has none. No variable can be called that, because `out` in a formula is o times u times t. */
+  private val unnamed = "out"
 
   private def placesOf(name: String, axes: List[Axis])(axis: Axis): List[Place] = axes.zipWithIndex.collect { case (`axis`, k) => (name, k) }
 
   private def shapeOf[A](name: String, rank: Int)(size: Place => A): List[A] = List.tabulate(rank)(k => size((name, k)))
 
   /** Each use of a variable, with its indices. */
-  private def variables(expr: Core): List[(String, List[Axis])] = expr match
+  def variables(expr: Core): List[(String, List[Axis])] = expr match
     case Lit(_)              => Nil
     case Var(name)           => List(name -> Nil)
     case Indexed(base, axes) => List(base -> axes)

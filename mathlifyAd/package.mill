@@ -10,7 +10,7 @@ object `package` extends ScalaJSModule, build.MathlifyPublishModule:
   def scalaVersion = build.V.scalaVersion
   def scalaJSVersion = build.V.scalaJSVersion
   def mvnDeps = Seq(build.V.spire)
-  def moduleDeps = Seq(build.mathlify)
+  def moduleDeps = Seq(build.mathlify.js)
   override def artifactName = Task("mathlify-ad")
   override def sources = Task.Sources(moduleDir / "src")
 

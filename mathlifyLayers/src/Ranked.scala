@@ -1,7 +1,13 @@
 package mathlify
 
-/** An array whose number of indices the compiler knows: 0 for a number, 1 for a vector and 2 for a matrix. It is the array itself when the program runs. */
-opaque type Ranked[In, N] = In
+import scala.NamedTuple.NamedTuple
+
+/** An array whose number of indices the compiler knows: 0 for a number, 1 for a vector and 2 for a matrix. It is the array itself when the program runs.
+  *
+  * The inputs of a layer that has several are a `Ranked[In, (x : 1, y : 2)]`. Write a named tuple, `(x = a, y = b)`, and the compiler makes it one. `(a, b)` works too.
+  */
+// Not `= In`, as several inputs are a tuple when the program runs. The JVM would try to cast that to an array wherever it is stored
+into opaque type Ranked[In, N] = Any
 
 object Ranked:
   def num[A](value: A): Ranked[Tensor[A], 0] = Tensor.scalar(value)
@@ -18,8 +24,23 @@ object Ranked:
     end apply
   end Of
 
+  /** Evidence that `V` is a tuple of arrays, which have the numbers of indices `R`. */
+  sealed trait Together[V, In, R]
+  object Together:
+    given last: [In, N] => Together[Ranked[In, N] *: EmptyTuple, In, N *: EmptyTuple] = new Together {}
+    given more: [In, N, V <: Tuple, R <: Tuple] => Together[V, In, R] => Together[Ranked[In, N] *: V, In, N *: R] = new Together {}
+  end Together
+
+  /** The inputs of a layer that has several. */
+  given together: [In, Names <: Tuple, V <: Tuple, R <: Tuple] => Together[V, In, R] => Conversion[NamedTuple[Names, V], Ranked[In, NamedTuple[Names, R]]] =
+    arrays => arrays
+
+  /** The same in order, without names. */
+  given inOrder: [In, Names <: Tuple, V <: Tuple, R <: Tuple] => Together[V, In, R] => Conversion[V, Ranked[In, NamedTuple[Names, R]]] =
+    arrays => arrays
+
   private[mathlify] def unchecked[In, N](array: In): Ranked[In, N] = array
 
-  extension [In, N](a: Ranked[In, N]) def value: In = a
+  extension [In, N <: Int](a: Ranked[In, N]) def value: In = a.asInstanceOf[In]
   end extension
 end Ranked

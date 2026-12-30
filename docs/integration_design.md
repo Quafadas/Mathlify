@@ -85,8 +85,8 @@ sealed trait EvalResult[+A]
 | **Evaluate on a backend** | `TensorBackend.eval(expr, env, sizes, order)(using TensorBackend[In, T])` | The same with whole arrays. A backend implements the few operations in `TensorBackend`; `ReferenceBackend` is the simplest one. |
 | **Gradient with indices** | `TensorReverseDiff.gradient(expr, env, sizes, wrt)(using TensorBackend[In, T])` | In `mathlify-ad`. Reverse mode on any backend, for expressions whose result is a number. Gamma and factorials are not supported yet. |
 | **Several lines** | `Line.parse(text): Either[String, List[Line]]` | Named steps, such as `h_k = tanh(sum_j W_kj x_j)`, that later lines can use. Compute them with `TensorBackend.evalLines`, and differentiate the last one with `TensorReverseDiff.gradientLines`. |
-| **Layers** | `layer(text, input)`, `>>` | In `mathlify-layers`, for the JVM and JS. Network layers whose formulas, inputs and parameters are checked by the compiler. See below. |
-| **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. In JS, vecxt 0.0.46 imports its matrix product from `@stdlib/blas/base/dgemm/lib`. `example/package.mill` maps that to the smaller `@stdlib/blas-base-dgemm`. |
+| **Layers** | `layer(text, input)`, `>>`, `&&&`, `***` | In `mathlify-layers`, for the JVM and JS. Network layers whose formulas, inputs and parameters are checked by the compiler. See below. |
+| **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. |
 
 For example, one step of training a neural network with one hidden layer, in the browser or on the JVM:
 
@@ -140,15 +140,46 @@ val answers = trained.flatMap(net(x)(_))
 - **Sizes are checked before anything is computed,** all at once: `Layer 2: W has 2 columns, but layer 1 makes 3 numbers`.
 - **`random` only asks for sizes that nothing else decides,** here the k of each hidden layer.
 - **Any backend works.** `num`, `vec` and `mat` make `Tensor`s; for other arrays, `Ranked[2](array)` checks the number of axes.
+- **The type says what goes in and out.** `hidden` is a `Layer[(x : 2), (h : 2), Tuple1[(W : 2, b : 1)], Tuple1[(k : Int)]]`: a matrix x, a matrix h, the parameters with their numbers of indices, and the free size. Names don't matter for chaining, only the numbers do. To accept any layer that makes a matrix, write `def f[I, Z, P <: Tuple, S <: Tuple](net: Layer[I, Layer.Output[Z, 2], P, S])`.
+- **A layer can have several inputs:** `layer("C_ik = sum_j A_ij B_jk", inputs = ("A", "B"))` is called with a named tuple, `product((A = a, B = b))(EmptyTuple)`. Later in a chain, a layer can have several if the one before it makes as many outputs, with `&&&`. There is no gradient by an input.
+- **The output can go without a name** if there is only one line. It is then called `out`, and its indices are in the order in which the formula first mentions them. So `sum_j A_ij B_jk` has rows i and columns k, but `sum_j B_jk A_ij` is its transpose. Write `C_ik =` where that matters.
 - `net.lines` is the whole network with numbered names, such as `W1` and `W2`.
+
+`&&&` gives two layers the same input and keeps both outputs. A layer with several inputs can then join them, for example to add a skip connection around `hidden`:
+
+```scala
+val same = layer("y_ik = x_ik", input = "x")
+val add = layer("z_ik = a_ik + b_ik", inputs = ("a", "b"))
+val residual = (hidden &&& same) >> add
+
+val deeper = hidden >> residual >> output
+val params = deeper.random(x)((k = 4), (k = 4))
+```
+
+- **The brackets are needed:** `>>` comes before `&&&`, so `hidden &&& same >> add` would mean `hidden &&& (same >> add)`.
+- **Sizes have to match where the branches join.** Here, both k are 4 because `add` needs h and x to have the same shape.
+- **Without a layer to join them, the outputs are a named tuple:** `(hidden &&& same)(x)(params)` gives `(h = ..., y = ...)`. If both have the same name, use their order: `val (a, b) = ...`.
+- **A loss can take several outputs too,** as a layer with that many inputs.
+
+`***` puts two layers side by side, each with its own input:
+
+```scala
+val x2 = mat(Seq(1.0), Seq(2.0), Seq(3.0), Seq(4.0)) // as many rows as x
+
+val joined = (hidden *** hidden) >> add
+val z = joined.random((x, x2))((k = 4), (k = 4)).flatMap(joined((x, x2))(_))
+```
+
+Inputs with different names can also be given as a named tuple. `***` comes before `>>`, so unlike `&&&`, it doesn't need the brackets.
 
 See `MakemoreSuite` for a larger example: a network with embeddings, batch normalisation and cross-entropy that learns to continue names.
 
 #### What is computed differently from how it is written
 
-`TensorBackend` recognises two patterns in a formula, and computes and differentiates each in one go. `TensorEvaluator` always does exactly what is written, so the tests can compare the two.
+`TensorBackend` recognises three patterns in a formula, and computes and differentiates each in one go. `TensorEvaluator` always does exactly what is written, so the tests can compare the two.
 
 - **Sums of products.** `sum_j A_ij B_jk` needs an array of every i×j×k product if it is done step by step. A backend can provide `sumOfProducts` to avoid that, and vecxt's does. It covers sums over several indices, such as `sum_(td) W_ktd E_itd`, and the gradients, which are sums of products too. It is not used if an element is infinite or NaN, or if both sides have an index that is not summed over.
+- **The order of products.** `sum_(jk) A_ij B_jk C_kl` gives the same as `(AB)C` or `A(BC)`, but one can take far less work than the other: if C is a single column, `A(BC)` never multiplies two matrices. The sizes are known before anything is computed, so three or more factors are multiplied in the cheapest order, however the sums are grouped in the formula. That is exact for up to 6 factors, and otherwise a good guess (`ProductOrder`). Results can differ in the last digits from the order written, which is still used if a factor or the result isn't finite, or if a backend doesn't implement `isFinite`. Only one formula is reordered at a time: not across lines, or through a function such as tanh.
 - **Softmax.** `e^z` is out of range for a z of 710, so `log(sum_k e^(z_k))` takes the largest z out of the sum first. `e^(z_c) / (sum_k e^(z_k))`, and its logarithm, use the same calculation. The pattern has to be within one line: in `p_c = e^(z_c) / (sum_k e^(z_k))` followed by `L = -sum_c y_c log(p_c)`, a p that is rounded to 0 still gives an infinite logarithm. Write cross-entropy as `log(sum_k e^(z_k)) - sum_c y_c z_c` instead.
 
 #### Indices and sums
@@ -226,7 +257,7 @@ All serialised MathML nodes carry `data-mathlify-id` path attributes for DOM ide
 | `com.raquo::laminar` | 18.0.0-M5 | `LaminarRenderer` | JS only |
 | `org.scala-js::scalajs-dom` | 2.2.0 | `MathMLCompiler`, `LaminarRenderer` | JS only |
 
-The core AST, AsciiMath parser, evaluator, and string MathML serialiser depend only on `fastparse`. The Laminar/DOM layer is additive and only present in the JS variant.
+The core AST, AsciiMath parser, evaluator, and string MathML serialiser depend only on `fastparse`. The Laminar/DOM layer is additive. It is a separate JS-only artifact, `mathlify-laminar`, which depends on the core.
 
 ---
 
@@ -240,7 +271,7 @@ An upstream library should depend on one of:
 |---|---|---|
 | JVM server-side math processing | `mathlify.jvm` | Parse, eval, fold, MathML strings |
 | JS app without Laminar | `mathlify.js` | Parse, eval, fold, MathML strings |
-| JS app with Laminar UI | `mathlify` (top-level) | Everything including DOM compilation + reactive rendering |
+| JS app with Laminar UI | `mathlify` (top-level), published as `mathlify-laminar` | Everything in `mathlify.js`, plus DOM compilation + reactive rendering |
 | Native CLI / embedded | `mathlify.native` | Parse, eval, fold, MathML strings |
 
 ### 5.2 Extension Points

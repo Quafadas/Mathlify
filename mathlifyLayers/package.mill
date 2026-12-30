@@ -15,11 +15,9 @@ object `package` extends ScalaJSModule, build.MathlifyPublishModule:
   object test extends TestScalaJSModule, TestModule.Munit:
     def scalaVersion = build.V.scalaVersion
     def scalaJSVersion = build.V.scalaJSVersion
-    def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
+    def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}", mvn"org.scalameta::munit-scalacheck::${build.V.munitScalaCheckVersion}")
     def moduleDeps = Seq(build.mathlifyLayers, build.mathlifyVecxt)
-    // vecxt gets matrix products from an npm package. This is the small one with only that function
-    def moduleKind = Task(ModuleKind.ESModule)
-    override def scalaJSImportMap = Seq(ESModuleImportMapping.Prefix("@stdlib/blas/base/dgemm/lib", "@stdlib/blas-base-dgemm"))
+    override def jsEnvConfig = JsEnvConfig.JsDom()
     override def sources = Task.Sources(moduleDir / os.up / "test" / "src")
   end test
 
@@ -31,9 +29,10 @@ object `package` extends ScalaJSModule, build.MathlifyPublishModule:
     override def sources = Task.Sources(moduleDir / os.up / "src")
 
     object test extends ScalaTests, TestModule.Munit:
-      def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}")
+      def mvnDeps = Seq(mvn"org.scalameta::munit::${build.V.munitVersion}", mvn"org.scalameta::munit-scalacheck::${build.V.munitScalaCheckVersion}")
       override def moduleDeps = super.moduleDeps ++ Seq(build.mathlifyVecxt.jvm)
-      override def sources = Task.Sources(moduleDir / os.up / os.up / "test" / "src")
+      // The cookbook reads files, so it is only for the JVM. The website shows its code
+      override def sources = Task.Sources(moduleDir / os.up / os.up / "test" / "src", moduleDir / os.up / os.up / "cookbook")
       override def forkArgs = super.forkArgs() ++ Seq("--add-modules", "jdk.incubator.vector")
     end test
   end jvm

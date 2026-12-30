@@ -22,10 +22,47 @@ object `package` extends ScalaJsWebAppModule:
     build.V.waypoint
   )
 
+  /** The code of the cookbook, which `CookbookSuite` runs. */
+  def cookbook = Task.Source(moduleDir / os.up / "mathlifyLayers" / "cookbook")
+
+  /** `Cookbook.recipes`, with the lines between `// [name]` and `// [end]`, and `Cookbook.makemore`, the whole script. */
+  def cookbookSource = Task {
+    def literal(text: String) = "\"" + text.flatMap {
+      case '\\' => "\\\\"
+      case '"'  => "\\\""
+      case '\n' => "\\n"
+      case c    => c.toString
+    } + "\""
+    val marker = """\s*// \[(\w+)\]""".r
+    val files = Seq("Basics.scala", "makemore.scala").map(name => os.read.lines(cookbook().path / name))
+    val recipes = files.flatMap { lines =>
+      lines.zipWithIndex.collect {
+        case (marker(name), at) if name != "end" =>
+          val code = lines.drop(at + 1).takeWhile(line => !marker.matches(line))
+          val margin = code.filter(_.trim.nonEmpty).map(_.takeWhile(_ == ' ').length).min
+          name -> code.map(_.drop(margin)).mkString("\n")
+      }
+    }
+    val script = files(1).filterNot(marker.matches).mkString("\n")
+    os.write(
+      Task.dest / "Cookbook.scala",
+      s"""package mathlify.example
+         |
+         |object Cookbook:
+         |  val recipes: Map[String, String] = Map(
+         |    ${recipes.map((name, code) => s"${literal(name)} -> ${literal(code)}").mkString(",\n    ")}
+         |  )
+         |  val makemore: String = ${literal(script)}
+         |end Cookbook
+         |""".stripMargin
+    )
+    PathRef(Task.dest)
+  }
+
+  override def generatedSources = Task(super.generatedSources() :+ cookbookSource())
+
   override def scalaJSImportMap = Seq(
     ESModuleImportMapping.Prefix("@awesome.me/webawesome/dist/", "https://cdn.jsdelivr.net/npm/@awesome.me/webawesome@3.14.0/dist-cdn/"),
-    // For matrix products in vecxt. The version should be the one in package.json
-    ESModuleImportMapping.Prefix("@stdlib/blas/base/dgemm/lib", "https://cdn.jsdelivr.net/npm/@stdlib/blas-base-dgemm@0.1.1/+esm"),
     ESModuleImportMapping.Prefix("roughjs", "https://cdn.jsdelivr.net/npm/roughjs@4.6.6/+esm")
   )
 

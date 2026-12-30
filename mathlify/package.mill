@@ -3,18 +3,19 @@ package build.mathlify
 import mill.*, scalalib.*, scalajslib.*, scalanativelib.*
 import mill.scalajslib.api.*
 
-// ── Main module: backward-compat JS build + platform sub-modules ──────────────
+// ── mathlify-laminar: Laminar and DOM rendering, on top of the JS core module ──
+// The core library, published as mathlify, is in the jvm, js and native sub-modules.
 object `package` extends ScalaJSModule, build.MathlifyPublishModule:
   def scalaVersion = build.V.scalaVersion
   def scalaJSVersion = build.V.scalaJSVersion
   def mvnDeps = Seq(
     build.V.jsDom,
-    build.V.laminar,
-    build.V.fastparse
+    build.V.laminar
   )
-  // Add JS-only sources (MathMLCompiler, LaminarRenderer)
-  def jsSources = Task.Sources(moduleDir / "src-js")
-  override def sources = Task(super.sources() ++ jsSources())
+  def moduleDeps = Seq(js)
+  override def artifactName = Task("mathlify-laminar")
+  // Only the rendering (MathMLCompiler, LaminarRenderer). The core sources belong to js
+  override def sources = Task.Sources(moduleDir / "src-js")
 
   object test extends TestScalaJSModule, TestModule.ScalaTest:
     def scalaVersion = build.V.scalaVersion
