@@ -98,6 +98,19 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
     Layer(inside.takes, slots ++ inside.slots, bound, inside.outputs)
   end shared
 
+  /** What each step is called in the middle of a sentence: its name, or `layer 2`. Those with the same name are numbered. */
+  private lazy val labels: List[String] =
+    val names = steps.map(_.name)
+    names.zipWithIndex.map {
+      case (Some(name), n) if names.count(_.contains(name)) > 1 => s"$name ${names.take(n + 1).count(_.contains(name))}"
+      case (Some(name), _)                                      => name
+      case (None, n)                                            => s"layer ${n + 1}"
+    }
+  end labels
+
+  /** The same, at the start of a line. A given name stays as it was written. */
+  private def title(n: Int): String = if steps(n).name.isEmpty then labels(n).capitalize else labels(n)
+
   /** This layer `n` times in a row, with the same parameters each time. */
   def loop(n: Int)(using Fits[O, I]): Layer[I, O, P, S] =
     require(n >= 1, s"A layer can't be repeated $n times")
@@ -137,8 +150,8 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
 
   /** The network as a [[https://mermaid.js.org Mermaid]] flowchart, to see how the layers are connected. GitHub draws it in a code block marked `mermaid`.
     *
-    * Every layer is a box with its number, as in messages about sizes, and its formula as it was written. An arrow says what the next layer calls its input, unless that is clear
-    * from the name of what it gets. The outputs have a thick border. To see the loss too, use `(net >> loss).mermaid`.
+    * Every layer is a box with its number, or its name if it has one, as in messages about sizes, and its formula as it was written. An arrow says what the next layer calls its
+    * input, unless that is clear from the name of what it gets. The outputs have a thick border. To see the loss too, use `(net >> loss).mermaid`.
     */
   def mermaid: String = flowchart(AsciiMathSerializer.write(_), AsciiMathSerializer.indexed)
 
@@ -156,8 +169,8 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
     }
     val layerBoxes = steps.zipWithIndex.map { (step, n) =>
       val first = firstUse(step.slot)
-      val title = s"<b>Layer ${n + 1}</b>" + (if first < n && step.formula.params.nonEmpty then s" (parameters of layer ${first + 1})" else "")
-      s"layer${n + 1}[\"${(title :: step.formula.lines.map(line => escaped(formula(line)))).mkString("<br/>")}\"]"
+      val heading = s"<b>${escaped(title(n))}</b>" + (if first < n && step.formula.params.nonEmpty then s" (parameters of ${escaped(labels(first))})" else "")
+      s"layer${n + 1}[\"${(heading :: step.formula.lines.map(line => escaped(formula(line)))).mkString("<br/>")}\"]"
     }
     def box(source: Source) = source match
       case Source.Input(k) => s"input${k + 1}"
@@ -186,7 +199,7 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
         val own = step.slot match
           case Slot.Own(k) => known(k)
           case _           => Nil // `values` has checked that there are none of these
-        Traced(n + 1, lines.zip(all.slice(last + 1 - lines.size, last + 1)), step.formula.params.map(_._1).zip(own))
+        Traced(n + 1, labels(n), lines.zip(all.slice(last + 1 - lines.size, last + 1)), step.formula.params.map(_._1).zip(own))
       }
     }
 
@@ -254,7 +267,7 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
       val tooSmall = if before.nonEmpty then Nil else formula.free.zip(sizes).collect { case ((name, _), size) if size < 1 => s"$name should be at least 1, not $size" }
       // The input can contradict itself, as x_ii has to be square
       val (mismatches, _) = formula.check(in.map(_.map(Some(_))), sources(step), formula.params.map(_._1).zip(params).toMap)
-      (problems ++ escaped(step).toList ++ (tooSmall ++ mismatches).map(m => s"Layer ${n + 1}: $m"), shapes.updated(step.slot, params), made :+ out)
+      (problems ++ escaped(step).toList ++ (tooSmall ++ mismatches).map(m => s"${title(n)}: $m"), shapes.updated(step.slot, params), made :+ out)
     }
     val problems = positionsAsParams.toList ++ mistakes
     def array(shape: List[Int]): In = backend.fromElements(shape, Vector.fill(shape.product)(random.nextDouble() - 0.5))
@@ -266,7 +279,7 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
   private lazy val numbered: List[Numbered] =
     val single = formulas.size == 1
     steps.zipWithIndex
-      .foldLeft(Vector.empty[Numbered]) { case (before, (Step(formula, from, slot), n)) =>
+      .foldLeft(Vector.empty[Numbered]) { case (before, (Step(formula, from, slot, _), n)) =>
         val fromBefore = formula.inputs.map(_._1).zip(from.map(_.pick(inputNames, before.map(_.made)))).toMap
         val params = formula.params.map(_._1)
         // Shared parameters have the number of the first layer that uses them
@@ -312,14 +325,14 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
     val names = takes.zipWithIndex.map { (name, k) =>
       if takes.size == 1 then "the input has" else if takes.count(_ == name) > 1 then s"input ${k + 1} has" else s"$name has"
     }
-    step.from.map(_.pick(names, steps.indices.map(n => s"layer ${n + 1} makes")))
+    step.from.map(_.pick(names, labels.map(label => s"$label makes")))
   end sources
 
   /** The problem if a parameter holds positions, for networks whose type doesn't say so. */
   private def positionsAsParams: Option[String] = steps.zipWithIndex.collectFirst(Function.unlift { (step, n) =>
     step.formula.params
       .collectFirst { case (name, _) if step.formula.positions(name) => name }
-      .map(name => s"Layer ${n + 1}: $name holds positions, which can't be trained or random. Make it an input, or look it up in the loss")
+      .map(name => s"${title(n)}: $name holds positions, which can't be trained or random. Make it an input, or look it up in the loss")
   })
 
   /** The problem if a layer given to the function of [[shared]] is used outside it. */
@@ -343,7 +356,7 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (
           case Slot.Own(k) => params(k)
           case _           => Nil
         val (more, out) = formula.check(step.from.map(_.pick(inputShapes, made)), sources(step), formula.params.map(_._1).zip(arrays.map(backend.shape)).toMap)
-        (problems ++ more.map(m => (if n < layers then s"Layer ${n + 1}: " else "Loss: ") + m), made :+ out)
+        (problems ++ more.map(m => (if n < layers || step.name.nonEmpty then s"${title(n)}: " else "Loss: ") + m), made :+ out)
       }
     val problems = steps.flatMap(escaped).distinct match
       case Nil  => check._1
@@ -530,21 +543,25 @@ object Layer:
 
   /** @param from
     *   where each input of the formula comes from
+    * @param name
+    *   the one given to [[layer]], if any
     */
-  private case class Step(formula: Formula, from: List[Source], slot: Slot):
+  private case class Step(formula: Formula, from: List[Source], slot: Slot, name: Option[String]):
     def mapSlot(f: Slot => Slot): Step = copy(slot = f(slot))
   end Step
 
   /** One layer of a calculation, as given by [[Layer.trace]].
     *
     * @param number
-    *   as in messages and diagrams, counting from 1
+    *   counting from 1
+    * @param name
+    *   as in messages and diagrams: the one given to [[layer]], or `layer 2`
     * @param lines
     *   each line of its formula, as it was written, and its value. The last one is the output.
     * @param params
     *   by name
     */
-  case class Traced[In](number: Int, lines: List[(Line, In)], params: List[(String, In)]):
+  case class Traced[In](number: Int, name: String, lines: List[(Line, In)], params: List[(String, In)]):
     def output: In = lines.last._2
   end Traced
 
@@ -554,9 +571,10 @@ object Layer:
   private case class Numbered(lines: List[Line], params: List[String], made: String)
 
   /** Called by the code that [[layer]] generates, which has checked the formula and worked out the types. */
-  def fromFormula[I, O, P <: Tuple, S <: Tuple](text: String, inputs: List[String]): Layer[I, O, P, S] =
+  def fromFormula[I, O, P <: Tuple, S <: Tuple](text: String, inputs: List[String], name: Option[String]): Layer[I, O, P, S] =
+    require(!name.exists(_.isBlank), "The name of a layer can't be empty")
     val formula = Formula.parse(text, inputs).fold(m => throw IllegalArgumentException(m), identity)
-    Layer(inputs, List(formula), List(Step(formula, inputs.indices.toList.map(Source.Input(_)), Slot.Own(0))), List(Source.Made(0)))
+    Layer(inputs, List(formula), List(Step(formula, inputs.indices.toList.map(Source.Input(_)), Slot.Own(0), name)), List(Source.Made(0)))
   end fromFormula
 
   /** `W1` for the W of layer 1. A name that ends in a digit is kept apart from its number, as `x1` in layer 2 is not `x` in layer 12. */
@@ -597,9 +615,17 @@ end Layer
   * The output can go without a name if there is only one line: `layer("sum_j A_ij B_jk", input = "A")`. It is then called `out`, and its indices are in the order in which the
   * formula first mentions them, here i and k.
   *
+  * With `name = "softmax"`, it is called that in diagrams, in messages and by [[Layer.trace]], instead of "layer 2". The name can be any string, and not only one written out here.
+  *
   * Mistakes in the formula are compile errors, so it has to be written out in the code. Use [[Line.parse]] for one that is only known when the program runs.
   */
-transparent inline def layer(inline text: String, inline input: String): Any = ${ LayerMacro.one('text, 'input) }
+transparent inline def layer(inline text: String, inline input: String): Any = ${ LayerMacro.one('text, 'input, 'None) }
+
+/** The same, with a name. */
+transparent inline def layer(inline text: String, inline input: String, name: String): Any = ${ LayerMacro.one('text, 'input, '{ Some(name) }) }
 
 /** A layer with several inputs: `layer("C_ik = sum_j A_ij B_jk", inputs = ("A", "B"))`. */
-transparent inline def layer(inline text: String, inline inputs: Tuple): Any = ${ LayerMacro.several('text, 'inputs) }
+transparent inline def layer(inline text: String, inline inputs: Tuple): Any = ${ LayerMacro.several('text, 'inputs, 'None) }
+
+/** The same, with a name. */
+transparent inline def layer(inline text: String, inline inputs: Tuple, name: String): Any = ${ LayerMacro.several('text, 'inputs, '{ Some(name) }) }
