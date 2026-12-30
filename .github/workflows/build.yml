@@ -13,6 +13,8 @@ concurrency:
 on:
   push:
     branches: [main]
+    # A version tag, such as v0.1.0, publishes to Maven Central
+    tags: ["v*"]
   pull_request:
     branches: [main]
 

@@ -42,7 +42,7 @@ trait TensorBackend[In, T]:
     binary(BinaryOp.Mul, a, b).map(product => ifEqual(a, zero, zero, ifEqual(b, zero, zero, product)))
   end scale
 
-  /** The largest element along an axis that `a` has, or -∞ if there are none. */
+  /** The largest element along an axis that `a` has, NaN if any of them is, or -∞ if there are none. */
   def max(a: T, axis: Axis): T
 
   /** `a * b` added up over `axes`, each of which `a` or `b` has, without computing every product first. This is for backends that have a matrix product.
@@ -50,6 +50,11 @@ trait TensorBackend[In, T]:
     * None if there is no better way than `binary` and `sum`. That has to be the answer if either has an infinite or NaN element, because gradients treat 0 times those specially.
     */
   def sumOfProducts(a: T, b: T, axes: List[Axis]): Option[T] = None
+
+  /** Whether every element is known to be finite. Products of three or more factors are only computed in another order than written if so, because the order matters for infinities
+    * and NaN. False is always a correct answer, and has to be the one for a value that will be computed later.
+    */
+  def isFinite(a: T): Boolean = false
 
   /** Copies of `a` along an axis that it does not have. */
   def repeat(a: T, axis: Axis, size: Int): T
@@ -151,25 +156,47 @@ object TensorBackend:
       end for
     end logSumExp
 
+    /** The product of two nodes, summed over some axes. */
+    def multiply(over: List[Axis], a: Node[T], b: Node[T]): Either[String, Node[T]] =
+      val body = Binary(BinaryOp.Mul, a.expr, b.expr)
+      val e = over.foldRight[Core](body)(SumOver(_, _))
+      val present = backend.axes(a.value) ++ backend.axes(b.value)
+      val axes = (a.axes ++ b.axes).distinct
+      Option.when(over.nonEmpty && over.forall(present.contains))(over).flatMap(backend.sumOfProducts(a.value, b.value, _)) match
+        case Some(v) => Right(Node(e, axes.filterNot(over.contains), v, List(a, b), Rule.SumOfProducts(over)))
+        case None    => backend.binary(BinaryOp.Mul, a.value, b.value).map(v => addUp(e, Node(body, axes, v, List(a, b))))
+      end match
+    end multiply
+
+    /** In the order that takes the least work. */
+    def sumOfProducts(e: Core): Either[String, Node[T]] =
+      val (written, exprs) = ProductOrder.written(e)
+      def compute(order: ProductOrder, factors: Vector[Node[T]]): Either[String, Node[T]] = order match
+        case ProductOrder.Factor(n)               => Right(factors(n))
+        case ProductOrder.Pair(over, left, right) =>
+          for
+            a <- compute(left, factors)
+            b <- compute(right, factors)
+            node <- multiply(over, a, b)
+          yield node
+      for
+        factors <- exprs.foldLeft[Either[String, Vector[Node[T]]]](Right(Vector.empty))((acc, factor) => acc.flatMap(done => go(factor).map(done :+ _)))
+        cheaper = ProductOrder.cheaper(written, factors.map(_.axes.toSet), extents).filter(_ => factors.forall(f => backend.isFinite(f.value)))
+        reordered <- cheaper.fold(Right(None))(compute(_, factors).map(Some(_)))
+        // Something in between can be out of range in one order but not in the other
+        node <- reordered.filter(n => backend.isFinite(n.value)).fold(compute(written, factors))(Right(_))
+      yield node
+      end for
+    end sumOfProducts
+
     def go(e: Core): Either[String, Node[T]] = e match
       case Lit(v)              => Right(Node(e, Nil, backend.literal(v), Nil))
       case Var(name)           => Right(Node(e, Nil, backend.read(env(name), Nil), Nil))
       case Indexed(base, axes) => Right(Node(e, axes.distinct, backend.read(env(base), axes), Nil))
       case SumOver(_, _)       =>
-        val (over, body) = sums(e)
-        body match
-          case Binary(BinaryOp.Mul, l, r) =>
-            for
-              a <- go(l)
-              b <- go(r)
-              present = backend.axes(a.value) ++ backend.axes(b.value)
-              axes = (a.axes ++ b.axes).distinct
-              node <- Option.when(over.forall(present.contains))(over).flatMap(backend.sumOfProducts(a.value, b.value, _)) match
-                case Some(v) => Right(Node(e, axes.filterNot(over.contains), v, List(a, b), Rule.SumOfProducts(over)))
-                case None    => backend.binary(BinaryOp.Mul, a.value, b.value).map(v => addUp(e, Node(body, axes, v, List(a, b))))
-            yield node
-          case _ => go(body).map(addUp(e, _))
-        end match
+        ProductOrder.sums(e) match
+          case (_, Binary(BinaryOp.Mul, _, _)) => sumOfProducts(e)
+          case (_, body)                       => go(body).map(addUp(e, _))
       case Softmax.LogSumExp(over, z) => go(z).flatMap(logSumExp(e, over, _))
       case Unary(op, arg)             =>
         for
@@ -185,13 +212,6 @@ object TensorBackend:
       case Index(base, by) => Left(s"Looking up $base by $by is only supported by Core.lower")
     go(Softmax.rewrite(expr))
   end trace
-
-  /** The axes of the sums that `expr` starts with, and what they add up. */
-  private def sums(expr: Core): (List[Axis], Core) = expr match
-    case SumOver(axis, body) =>
-      val (axes, inner) = sums(body)
-      (axis :: axes, inner)
-    case _ => (Nil, expr)
 end TensorBackend
 
 /** The simplest possible [[TensorBackend]], for elements of any type, to check others against. Slow. */
@@ -242,7 +262,7 @@ class ReferenceBackend[A](using alg: MathTrig[A], compare: MathCompare[A]) exten
   def max(a: Named[A], axis: Axis): Named[A] =
     val size = a.extents.toMap.apply(axis)
     tabulate(a.extents.filterNot(_._1 == axis)) { at =>
-      (0 until size).map(i => a.at(at.updated(axis, i))).foldLeft(alg.fromDouble(Double.NegativeInfinity))((m, v) => if compare.less(m, v) then v else m)
+      (0 until size).map(i => a.at(at.updated(axis, i))).foldLeft(alg.fromDouble(Double.NegativeInfinity))((m, v) => if compare.less(m, v) || !compare.equal(v, v) then v else m)
     }
   end max
 

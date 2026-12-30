@@ -1,0 +1,22 @@
+package build.experiments
+
+import mill.*, scalalib.*
+
+// ── experiments: a place to try things out (JVM only, never published) ────────
+// Put Scala files in experiments/src, and then:
+//
+//   ./mill experiments.run                        if there is one @main
+//   ./mill experiments.runMain name arg1 arg2     if there are several
+//   ./mill -w experiments.run                     to run again after every change, also to Mathlify itself
+
+object `package` extends ScalaModule:
+  def scalaVersion = build.V.scalaVersion
+  def moduleDeps = Seq(build.mathlifyLayers.jvm, build.mathlifyVecxt.jvm)
+
+  def mvnDeps = Seq(
+    build.V.dedav4s
+  )
+
+  // vecxt uses the Vector API, and calls native code for matrix products
+  override def forkArgs = super.forkArgs() ++ Seq("--add-modules", "jdk.incubator.vector", "--enable-native-access=ALL-UNNAMED")
+end `package`

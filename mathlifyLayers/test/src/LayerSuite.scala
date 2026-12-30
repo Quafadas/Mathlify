@@ -82,6 +82,69 @@ class LayerSuite extends munit.FunSuite:
     assertEquals(right(net(vec(1.0))((q, p, p))).value, Tensor.vector(2211.0): Tensor[Double])
   }
 
+  test("an output without a name") {
+    val product = layer("sum_j A_ij * B_jk", "A")
+    val typed: Layer[(A: 2), (out: 2), Tuple1[(B: 2)], Tuple1[(k: Int)]] = product
+    val (a, b) = (mat(Seq(1.0, 2.0), Seq(3.0, 4.0)), mat(Seq(5.0, 6.0, 7.0), Seq(8.0, 9.0, 10.0)))
+    assertEquals(right(typed(a)((B = b))).value, mat(Seq(21.0, 24.0, 27.0), Seq(47.0, 54.0, 61.0)).value)
+    assertEquals((product >> product).lines.flatMap(_.name), List("out1", "out2"))
+    // In the order in which the formula mentions the indices
+    assertEquals(right(layer("sum_j B_jk * A_ij", "A")(a)((B = b))).value.shape, List(3, 2))
+  }
+
+  test("several inputs") {
+    val product = layer("C_ik = sum_j A_ij * B_jk", inputs = ("A", "B"))
+    val typed: Layer[(A: 2, B: 2), (C: 2), EmptyTuple, EmptyTuple] = product
+    val (a, b) = (mat(Seq(1.0, 2.0), Seq(3.0, 4.0)), mat(Seq(5.0), Seq(6.0)))
+    val c: Ranked[Tensor[Double], 2] = right(typed((A = a, B = b))(EmptyTuple))
+    assertEquals(c.value, mat(Seq(17.0), Seq(39.0)).value)
+    assertEquals(product((A = a, B = mat(Seq(5.0, 6.0))))(EmptyTuple), Left("Layer 1: B has 1 row, but A has 2 columns"))
+    assert(compileErrors("product((A = a))(EmptyTuple)").contains("Found"))
+    assert(compileErrors("product((B = b, A = a))(EmptyTuple)").contains("Found"))
+    assert(compileErrors("product((A = a, B = vec(1.0)))(EmptyTuple)").contains("Found"))
+  }
+
+  test("several inputs can be stored, and made by a function") {
+    type Inputs = Ranked[Tensor[Double], (a: 1, b: 1)]
+    val add = layer("z_i = a_i + b_i + c_i", inputs = ("a", "b"))
+    val total = layer("L = sum_i z_i", input = "z")
+    val in: Inputs = (a = vec(1.0), b = vec(2.0))
+    val c = (c = vec(3.0))
+    assertEquals(right(add(in)(c)), vec(6.0))
+    assertEquals(List(in).map(add(_)(c)), List(Right(vec(6.0))))
+    assertEquals(right(add.random(in)(EmptyTuple)).c.value.shape, List(1))
+    assertEquals(right(add.gradient(total)(in, c, EmptyTuple)).partials.c, vec(1.0))
+    def call[I, O, P <: Tuple, S <: Tuple](net: Layer[I, O, P, S], params: Layer.Params[Tensor[Double], P])(make: () => Ranked[Tensor[Double], Layer.Rank[I]]) =
+      net(make())(params)
+    assertEquals(right(call(add, c)(() => (a = vec(1.0), b = vec(2.0)))), vec(6.0))
+    assert(compileErrors("in.value").nonEmpty)
+  }
+
+  test("several inputs at the start of a chain, with parameters") {
+    val joined = layer("h_k = tanh(sum_j W_kj x1_j + sum_m V_km y_m)", inputs = ("y", "x1"))
+    val net = joined >> output
+    val in = (y = vec(1.0, 2.0, 3.0), x1 = vec(0.5, -0.5))
+    val params = right(net.random(in)((k = 4)))
+    assertEquals((params(0).W.value.shape, params(0).V.value.shape, params(1).v.value.shape), (List(4, 2), List(4, 3), List(4)))
+    val g = right(net.gradient(squared)(in, params, (y = num(1.0))))
+    assertEquals(g.output.value, right(net(in)(params)).value)
+    val lines = net.lines ++ right(Line.parse("L = (z - y)^2")).map(l => Line(l.name, Nil, renamed(l.expr, "z" -> net.lines.last.name.get, "y" -> "target")))
+    val env = Map("y" -> in.y.value, "x1_0" -> in.x1.value, "W1" -> params(0).W.value, "V1" -> params(0).V.value, "v2" -> params(1).v.value, "c2" -> params(1).c.value)
+    val expected = right(TensorReverseDiff.gradientLines(lines, env + ("target" -> Tensor.scalar(1.0))))
+    assertEquals(g.loss.value, expected.value)
+    assertEquals(g.partials(0).W.value, expected.partials("W1"))
+    assertEquals(g.partials(1).v.value, expected.partials("v2"))
+    val error = compileErrors("output >> joined")
+    assert(error.contains("put brackets around the &&& before it: (f &&& g) >> h"), error)
+  }
+
+  test("the names of what goes in and out are in the type") {
+    val typed: Layer[(x: 1), (p: 0), ((W: 2, b: 1), (W: 2, b: 1), (v: 1, c: 0)), ((k: Int), (k: Int))] = net
+    def matrixMaker[I, Z, P <: Tuple, S <: Tuple](net: Layer[I, Layer.Output[Z, 1], P, S]) = net.lines.size
+    assertEquals(matrixMaker(dense), 1)
+    assert(compileErrors("matrixMaker(typed)").contains("Found"))
+  }
+
   // ── Sizes ─────────────────────────────────────────────────────────────────
 
   test("sizes that don't fit are reported before anything is computed") {
@@ -143,10 +206,12 @@ class LayerSuite extends munit.FunSuite:
     assertEquals(partials, expected.partials -- List("x", "y"))
   }
 
-  private def rename(e: Core): Core = e match
-    case Core.Var("z")         => Core.Var("p3")
-    case Core.Unary(op, a)     => Core.Unary(op, rename(a))
-    case Core.Binary(op, l, r) => Core.Binary(op, rename(l), rename(r))
+  private def rename(e: Core): Core = renamed(e, "z" -> "p3")
+
+  private def renamed(e: Core, names: (String, String)*): Core = e match
+    case Core.Var(name)        => Core.Var(names.toMap.getOrElse(name, name))
+    case Core.Unary(op, a)     => Core.Unary(op, renamed(a, names*))
+    case Core.Binary(op, l, r) => Core.Binary(op, renamed(l, names*), renamed(r, names*))
     case other                 => other
 
   test("training on many rows, on either backend") {
@@ -204,13 +269,42 @@ class LayerSuite extends munit.FunSuite:
     end match
   }
 
+  test("the examples of &&& and *** in integration_design.md") {
+    val hidden = layer("h_ik = tanh(sum_j W_kj x_ij + b_k)", input = "x")
+    val output = layer("p_i = sum_k v_k x_ik + c", input = "x")
+    val same = layer("y_ik = x_ik", input = "x")
+    val add = layer("z_ik = a_ik + b_ik", inputs = ("a", "b"))
+    val residual = (hidden &&& same) >> add
+    val deeper = hidden >> residual >> output
+
+    val x = mat(Seq(0.0, 0.0), Seq(0.0, 1.0), Seq(1.0, 0.0), Seq(1.0, 1.0))
+    val params = right(deeper.random(x)((k = 4), (k = 4)))
+    val (first, second, last) = params
+    val h = right(hidden(x)(first))
+    val z = right(add((a = right(hidden(h)(second)), b = h))(EmptyTuple))
+    assertEquals(right(deeper(x)(params)), right(output(z)(last)))
+
+    val both = right((hidden &&& same)(x)(first))
+    assertEquals((both.h, both.y), (h, x))
+    assert(deeper.random(x)((k = 4), (k = 3)).isLeft)
+
+    val x2 = mat(Seq(1.0), Seq(2.0), Seq(3.0), Seq(4.0))
+    val joined = (hidden *** hidden) >> add
+    val sum = joined.random((x, x2))((k = 4), (k = 4)).flatMap(joined((x, x2))(_))
+    assertEquals(right(sum).value.shape, List(4, 4))
+  }
+
   // ── The compiler ──────────────────────────────────────────────────────────
 
   test("mistakes in the formula don't compile") {
     assert(compileErrors("""layer("h_k = tanh(W_kj x_j)", input = "x")""").contains("j is only on the right. Either sum over it, or add it to the left: h_kj"))
     assert(compileErrors("""layer("h_k = tanh(x_k", input = "x")""").contains("There is no closing bracket"))
     assert(compileErrors("""layer("h_k = tanh(x_k)", input = "y")""").contains("The input y is not used in the formula"))
-    assert(compileErrors("""layer("tanh(x)", input = "x")""").contains("The last line needs a name for the output"))
+    assert(compileErrors("""layer("h = tanh(x)\ntanh(h)", input = "x")""").contains("The last of several lines needs a name for the output"))
+    assert(compileErrors("""layer("x_k y_k", inputs = ("x", "z"))""").contains("The input z is not used in the formula"))
+    assert(compileErrors("""layer("x_k y_k", inputs = ("x", "x"))""").contains("The input x is there twice"))
+    assert(compileErrors("""layer("x_k y_k", inputs = EmptyTuple)""").contains("The names of the inputs have to be written out here"))
+    assert(compileErrors("""val y = "a" * 2; layer("x_k y_k", inputs = ("x", y))""").contains("The name of an input has to be written out here"))
     assert(compileErrors("""layer("h_k = x_k + b_k\ng = sum_k h_k b", input = "x")""").contains("b has 1 index in one line and 0 indices in another"))
     assert(compileErrors("""layer("s_i = sum_j x_i", input = "x")""").contains("The size of index j is not known"))
     assert(compileErrors("""layer("h_k = sum_i W_ki x_i\ng_k = sum_j V_kj h_j", input = "x")""").contains("Index k is used for two sizes"))
@@ -219,7 +313,7 @@ class LayerSuite extends munit.FunSuite:
 
   test("layers and parameters that don't match don't compile") {
     val order = compileErrors("output >> dense")
-    assert(order.contains("Number of indices that the first one makes: (0 : Int). Number that the next one takes: (1 : Int)"), order)
+    assert(order.contains("The first one makes (p : (0 : Int)), and the next one takes (x : (1 : Int))"), order)
     assert(compileErrors("dense(x)((W = first.W))").contains("Found"))
     assert(compileErrors("dense(x)((W = x, b = x))").contains("Found"))
     assert(compileErrors("dense(num(1.0))(first)").contains("Found"))

@@ -23,6 +23,7 @@ object Page:
   case object TimesTable extends Page
   case object Train extends Page
   case object Notation extends Page
+  case object Library extends Page
 end Page
 
 // Compute fragment base path dynamically so it works at any sub-path (e.g. /Mathlify/ on GitHub Pages)
@@ -56,6 +57,8 @@ val trainRoute =
   Route.static(Page.Train, root / "train", basePath = appBasePath)
 val notationRoute =
   Route.static(Page.Notation, root / "notation", basePath = appBasePath)
+val libraryRoute =
+  Route.static(Page.Library, root / "library", basePath = appBasePath)
 val matrixRoute = Route.onlyQuery[Page.Matrix, (Option[String], Option[String])](
   encode = page => (Some(page.a), Some(page.b)),
   decode = args =>
@@ -82,6 +85,7 @@ object router
         timesTableRoute,
         trainRoute,
         notationRoute,
+        libraryRoute,
         matrixRoute
       ),
       serializePage = {
@@ -97,6 +101,7 @@ object router
         case Page.TimesTable   => "TimesTable"
         case Page.Train        => "Train"
         case Page.Notation     => "Notation"
+        case Page.Library      => "Library"
         case Page.Matrix(a, b) => s"Matrix\u0000$a\u0000$b"
       },
       deserializePage = {
@@ -112,6 +117,7 @@ object router
         case "TimesTable"                      => Page.TimesTable
         case "Train"                           => Page.Train
         case "Notation"                        => Page.Notation
+        case "Library"                         => Page.Library
         case s if s.startsWith("Matrix\u0000") =>
           val rest = s.stripPrefix("Matrix\u0000")
           val sep = rest.indexOf('\u0000')
@@ -132,6 +138,7 @@ object router
         case Page.TimesTable => "Times Tables – Mathlify"
         case Page.Train      => "Train a Neural Network – Mathlify"
         case Page.Notation   => "Index Notation – Mathlify"
+        case Page.Library    => "Use It as a Library – Mathlify"
         case _: Page.Matrix  => "Matrix Multiplication – Mathlify"
       },
       routeFallback = _ => Page.Home
@@ -157,6 +164,7 @@ def app =
     .collectStatic(Page.TimesTable)(TimesTablePage.render())
     .collectStatic(Page.Train)(TrainPage.render())
     .collectStatic(Page.Notation)(NotationPage.render())
+    .collectStatic(Page.Library)(LibraryPage.render())
     .collectSignal[Page.Matrix](sig => MatrixPage.render(sig))
 
   div(

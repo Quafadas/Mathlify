@@ -4,18 +4,39 @@ import scala.quoted.*
 
 /** Reads the formula given to [[layer]] when the program is compiled. */
 object LayerMacro:
-  def impl(text: Expr[String], input: Expr[String])(using Quotes): Expr[Any] =
+  def one(text: Expr[String], input: Expr[String])(using Quotes): Expr[Any] = impl(text, List(constant(input, "name of the input")))
+
+  def several(text: Expr[String], inputs: Expr[Tuple])(using Quotes): Expr[Any] =
     import quotes.reflect.*
-    def constant(e: Expr[String], what: String) = e.value.getOrElse(report.errorAndAbort(s"The $what has to be written out here, so that the compiler can read it", e))
-    val formula = Formula.parse(constant(text, "formula"), constant(input, "name of the input")).fold(report.errorAndAbort(_, text), identity)
-    def tuple(types: List[TypeRepr]) = types.foldRight(TypeRepr.of[EmptyTuple])((h, t) => TypeRepr.of[*:].appliedTo(List(h, t)))
+    def names(tree: Term): List[String] = tree match
+      case Inlined(_, Nil, inner)                                       => names(inner)
+      case Typed(inner, _)                                              => names(inner)
+      case Apply(_, args) if args.forall(_.tpe <:< TypeRepr.of[String]) => args.map(arg => constant(arg.asExprOf[String], "name of an input"))
+      case _                                                            => report.errorAndAbort("The names of the inputs have to be written out here, as in (\"x\", \"y\")", inputs)
+    impl(text, names(inputs.asTerm))
+  end several
+
+  private def constant(e: Expr[String], what: String)(using Quotes): String =
+    e.value.getOrElse(quotes.reflect.report.errorAndAbort(s"The $what has to be written out here, so that the compiler can read it", e))
+
+  private def impl(text: Expr[String], inputs: List[String])(using Quotes): Expr[Any] =
+    import quotes.reflect.*
+    val formula = Formula.parse(constant(text, "formula"), inputs).fold(report.errorAndAbort(_, text), identity)
+    // Editors show these types, so they are the ones that you would write: (W : 2, b : 1), and not "W" *: "b" *: EmptyTuple
+    def tuple(types: List[TypeRepr]) =
+      if types.isEmpty || types.size > 22 then types.foldRight(TypeRepr.of[EmptyTuple])((h, t) => TypeRepr.of[*:].appliedTo(List(h, t)))
+      else Symbol.requiredClass(s"scala.Tuple${types.size}").typeRef.appliedTo(types)
     def int(n: Int) = ConstantType(IntConstant(n))
-    def names(all: List[String]) = tuple(all.map(name => ConstantType(StringConstant(name))))
-    val (params, ranks) = formula.params.unzip
-    val fields = Option.when(params.nonEmpty)(TypeRepr.of[Layer.Fields].appliedTo(List(names(params), tuple(ranks.map(int)))))
-    val sizes = Option.when(formula.free.nonEmpty)(names(formula.free.map(_._1)))
-    (int(formula.inputRank).asType, int(formula.outputRank).asType, tuple(fields.toList).asType, tuple(sizes.toList).asType).runtimeChecked match
-      case ('[i], '[o], '[type p <: Tuple; p], '[type s <: Tuple; s]) => '{ Layer.fromFormula[i, o, p, s]($text, $input) }
+    def named(fields: List[(String, TypeRepr)]) =
+      val (names, types) = fields.unzip
+      TypeRepr.of[NamedTuple.NamedTuple].appliedTo(List(tuple(names.map(name => ConstantType(StringConstant(name)))), tuple(types)))
+    end named
+    def ranks(all: List[(String, Int)]) = named(all.map((name, rank) => (name, int(rank))))
+    // Nothing for a layer without any
+    val params = tuple(Option.when(formula.params.nonEmpty)(ranks(formula.params)).toList)
+    val sizes = tuple(Option.when(formula.free.nonEmpty)(named(formula.free.map((name, _) => (name, TypeRepr.of[Int])))).toList)
+    (ranks(formula.inputs).asType, ranks(List(formula.output -> formula.outputRank)).asType, params.asType, sizes.asType).runtimeChecked match
+      case ('[i], '[o], '[type p <: Tuple; p], '[type s <: Tuple; s]) => '{ Layer.fromFormula[i, o, p, s]($text, ${ Expr(inputs) }) }
     end match
   end impl
 end LayerMacro

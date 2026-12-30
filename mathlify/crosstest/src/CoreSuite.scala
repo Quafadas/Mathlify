@@ -127,6 +127,10 @@ class CoreSuite extends FunSuite:
       "X_ij + X_i" -> "X has 2 indices in one place and 1 index in another",
       "X + X_i" -> "X has 0 indices in one place and 1 index in another",
       "sum_i i x_i" -> "i is an index here, so it can't also be a variable",
+      "sum_ij x_ij" -> "j is an index here, so it can't also be a variable. To sum over i and j, write sum_(ij)",
+      "sum_ij x_ij / 2 + b" -> "j is an index here, so it can't also be a variable. To sum over i and j, write sum_(ij)",
+      "sum_ijk x_ijk" -> "j is an index here, so it can't also be a variable. To sum over i, j and k, write sum_(ijk)",
+      "j sum_i x_ij" -> "j is an index here, so it can't also be a variable",
       "x_(i+1)" -> "Only a variable can be subscripted, and only by a whole number or by indices"
     ).foreach((s, message) => assertEquals(ascii(s), Left(message), s))
   }

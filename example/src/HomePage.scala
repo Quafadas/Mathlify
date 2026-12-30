@@ -174,6 +174,21 @@ object HomePage:
           "Start Training",
           onClick --> (_ => router.pushState(Page.Train))
         )
+      ),
+      Card(_.withHeader := true)(
+        cls := "home-card",
+        div(
+          slot := "header",
+          Icon()("book"),
+          span(" Use It as a Library")
+        ),
+        p(
+          "Add Mathlify to your own Scala project. A cookbook with short recipes, and a language model that makes up names, after Andrej Karpathy's makemore."
+        ),
+        Button()(
+          "Open the Cookbook",
+          onClick --> (_ => router.pushState(Page.Library))
+        )
       )
     )
 end HomePage

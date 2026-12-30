@@ -1,4 +1,5 @@
 //| mill-version: 1.4.2
+//| mill-separate-bsp-output-dir: true
 //| mvnDeps:
 //| - io.github.quafadas:sjsls_plugin_mill1_3.9:0.14.22
 //| - com.lihaoyi::mill-libs-scalajslib-config-1:$MILL_VERSION
@@ -8,6 +9,11 @@
 //| - .venv/
 //| - .claude/
 //| - .git/
+//| - .cellar/
+//| - .playwright-cli/
+//| - .playwright-mcp/
+//| - .scalex/
+
 package build
 
 import mill.*, scalalib.*, publish.*
@@ -22,7 +28,7 @@ object V:
   val waypoint: Dep = mvn"com.raquo::waypoint::10.0.0-M7"
   val jsDom: Dep = mvn"org.scala-js::scalajs-dom::2.8.1"
   val fastparse: Dep = mvn"com.lihaoyi::fastparse::3.1.1"
-  val vecxt: Dep = mvn"io.github.quafadas::vecxt::0.0.46"
+  val vecxt: Dep = mvn"io.github.quafadas::vecxt::0.0.47"
   val spire: Dep = mvn"org.typelevel::spire::0.18.0"
   val scalaVersion = "3.9.0"
   val scalaJSVersion = "1.23.0"
@@ -30,6 +36,7 @@ object V:
   val munitScalaCheckVersion = "1.3.1"
   val webawesome = mvn"io.github.nguyenyou::webawesome-laminar::3.14.1"
   val playwrightVersion = build.pwV
+  val dedav4s = mvn"io.github.quafadas::dedav4s:0.11.2"
 end V
 
 object PlaywrightSetup extends JavaModule:
@@ -45,7 +52,10 @@ end PlaywrightSetup
 trait MathlifyPublishModule extends PublishModule, ScalaModule:
   def scalaVersion: Simple[String] = build.V.scalaVersion
 
-  def publishVersion: Simple[String] = VcsVersion.vcsState().format()
+  /** For a version to try out locally: `PUBLISH_VERSION=0.1.0-SNAPSHOT ./mill __.publishLocal`. Otherwise, it comes from the git tag. */
+  def chosenVersion = Task.Input(Task.env.get("PUBLISH_VERSION"))
+
+  def publishVersion: Simple[String] = Task(chosenVersion().getOrElse(VcsVersion.vcsState().format()))
 
   override def scalacOptions = super.scalacOptions() ++ Seq("-Wunused:imports")
 

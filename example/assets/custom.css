@@ -1911,3 +1911,47 @@ wa-divider {
 .train-purposes td:nth-child(2) {
   white-space: nowrap;
 }
+
+/* ── Library page ─────────────────────────────────────────────────────────── */
+
+.library-page {
+  max-width: 60rem;
+  margin: 0 auto;
+}
+
+.library-page article {
+  margin-block: 2rem;
+}
+
+.library-code {
+  position: relative;
+  margin-block: 1rem;
+}
+
+.library-code pre {
+  overflow-x: auto;
+  margin: 0;
+  padding: 1rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.library-code button {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.library-page .train-purposes td {
+  white-space: normal;
+}
+
+/* Room for the button, which would cover the code */
+@media (max-width: 40rem) {
+  .library-code pre {
+    padding-top: 2.75rem;
+  }
+}

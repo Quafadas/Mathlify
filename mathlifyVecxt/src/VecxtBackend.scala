@@ -87,18 +87,36 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
     result.map(Named(a.axes, _))
   end unary
 
-  def binary(op: BinaryOp, a: Named, b: Named): Either[String, Named] =
-    val (axes, arrays) = align(a, b)
-    val (l, r) = (arrays(0), arrays(1))
-    val result = op match
-      case BinaryOp.Add                   => Right(l + r)
-      case BinaryOp.Sub                   => Right(l - r)
-      case BinaryOp.Mul                   => Right(l * r)
-      case BinaryOp.Div                   => Right(l / r)
-      case BinaryOp.Pow if b.axes.isEmpty => Right(stored(l.shape.toList, l.toArray ** b.array.toArray.head))
-      case _                              => elementwise(l.shape, l.toArray.zip(r.toArray).map(op.applyTo(_, _)))
-    result.map(Named(axes, _))
+  def binary(op: BinaryOp, a: Named, b: Named): Either[String, Named] = (op, number(a), number(b)) match
+    // vecxt can combine an array with a number without expanding the number to an array first
+    case (BinaryOp.Add, _, Some(n)) => Right(Named(a.axes, a.array + n))
+    case (BinaryOp.Sub, _, Some(n)) => Right(Named(a.axes, a.array - n))
+    case (BinaryOp.Mul, _, Some(n)) => Right(Named(a.axes, a.array * n))
+    case (BinaryOp.Div, _, Some(n)) => Right(Named(a.axes, a.array / n))
+    // Much faster than vecxt's general power. Gradients use them too, as the slope of a^2 is 2 a^1
+    case (BinaryOp.Pow, _, Some(0)) => Right(Named(a.axes, stored(a.array.shape.toList, Array.fill(a.array.shape.product)(1.0)))) // also for NaN
+    case (BinaryOp.Pow, _, Some(1)) => Right(a)
+    case (BinaryOp.Pow, _, Some(2)) => Right(Named(a.axes, a.array * a.array))
+    case (BinaryOp.Pow, _, Some(3)) => Right(Named(a.axes, a.array * a.array * a.array))
+    case (BinaryOp.Pow, _, Some(n)) => Right(Named(a.axes, stored(a.array.shape.toList, a.array.toArray ** n)))
+    case (BinaryOp.Add, Some(n), _) => Right(Named(b.axes, b.array + n))
+    case (BinaryOp.Sub, Some(n), _) => Right(Named(b.axes, n - b.array))
+    case (BinaryOp.Mul, Some(n), _) => Right(Named(b.axes, b.array * n))
+    case (BinaryOp.Div, Some(n), _) => Right(Named(b.axes, n / b.array))
+    case _                          =>
+      val (axes, arrays) = align(a, b)
+      val (l, r) = (arrays(0), arrays(1))
+      val result = op match
+        case BinaryOp.Add => Right(l + r)
+        case BinaryOp.Sub => Right(l - r)
+        case BinaryOp.Mul => Right(l * r)
+        case BinaryOp.Div => Right(l / r)
+        case _            => elementwise(l.shape, l.toArray.zip(r.toArray).map(op.applyTo(_, _)))
+      result.map(Named(axes, _))
   end binary
+
+  /** The value of `a` if it has no axes. */
+  private def number(a: Named): Option[Double] = Option.when(a.axes.isEmpty)(a.array.data(a.array.offset))
 
   override def scale(a: Named, b: Named): Either[String, Named] =
     val (axes, arrays) = align(a, b)
@@ -112,18 +130,13 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
   private def elementwise(shape: Array[Int], values: Array[Either[String, Double]]): Either[String, NDArray[Double]] =
     values.collectFirst { case Left(m) => m }.toLeft(stored(shape.toList, values.collect { case Right(v) => v }))
 
-  def sum(a: Named, axis: Axis): Named = Named(a.axes.filterNot(_ == axis), a.array.sum(a.axes.indexOf(axis)))
+  def sum(a: Named, axis: Axis): Named = sumAll(a, List(axis))
 
-  def max(a: Named, axis: Axis): Named =
-    val size = a.array.shape(a.axes.indexOf(axis))
-    val rest = a.axes.filterNot(_ == axis)
-    val elements = arrange(a, axis :: rest, Map.empty).toArray
-    val shape = rest.map(other => a.array.shape(a.axes.indexOf(other)))
-    val largest = Array.fill(shape.product)(Double.NegativeInfinity)
-    for k <- largest.indices; i <- 0 until size do if elements(k * size + i) > largest(k) then largest(k) = elements(k * size + i)
-    end for
-    Named(rest, stored(shape, largest))
-  end max
+  private def sumAll(a: Named, axes: List[Axis]): Named =
+    if a.axes.nonEmpty && a.axes.forall(axes.contains) then literal(a.array.sum)
+    else axes.foldLeft(a)((a, axis) => Named(a.axes.filterNot(_ == axis), a.array.sum(a.axes.indexOf(axis))))
+
+  def max(a: Named, axis: Axis): Named = Named(a.axes.filterNot(_ == axis), a.array.max(a.axes.indexOf(axis)))
 
   /** As a product of two matrices: the rows of the first are everything that only `a` has, and the columns of the second everything that only `b` has. */
   override def sumOfProducts(a: Named, b: Named, axes: List[Axis]): Option[Named] =
@@ -135,30 +148,32 @@ object VecxtBackend extends TensorBackend[NDArray[Double], VecxtBackend.Named]:
       def sizes(of: Named, axes: List[Axis]) = axes.map(axis => of.array.shape(of.axes.indexOf(axis)))
       val (rows, columns) = (l.axes.filterNot(inner.contains), r.axes.filterNot(inner.contains))
       val shape = sizes(l, rows) ++ sizes(r, columns)
-      val (left, right) = (arrange(l, rows ++ inner, Map.empty).toArray, arrange(r, inner ++ columns, Map.empty).toArray)
-      Option.when(isFinite(left) && isFinite(right)) {
-        val elements = matrixProduct(left, right, sizes(l, rows).product, sizes(l, inner).product, sizes(r, columns).product)
-        Named(rows ++ columns, stored(shape, elements))
+      Option.when(isFinite(l.array) && isFinite(r.array)) {
+        val product =
+          if shape.contains(0) || sizes(l, inner).contains(0) then new Array[Double](shape.product)
+          else (matrix(l, rows, inner) @@ matrix(r, inner, columns)).data
+        Named(rows ++ columns, stored(shape, product))
       }
     end if
   end sumOfProducts
 
-  private def isFinite(elements: Array[Double]): Boolean =
-    var k = 0
-    while k < elements.length && elements(k) - elements(k) == 0 do k += 1 // the difference is NaN for an infinity
-    end while
-    k == elements.length
+  override def isFinite(a: Named): Boolean = isFinite(a.array)
+
+  /** An infinite or NaN element makes the sum infinite or NaN. So can large finite ones, but then the only cost is a slower calculation. */
+  private def isFinite(a: NDArray[Double]): Boolean =
+    val total = a.sum
+    total - total == 0 // the difference is NaN for an infinity
   end isFinite
 
-  private def sumAll(a: Named, axes: List[Axis]): Named = axes.foldLeft(a)(sum)
-
-  /** All three matrices are stored a column at a time. */
-  private def matrixProduct(a: Array[Double], b: Array[Double], rows: Int, inner: Int, columns: Int): Array[Double] =
-    if rows == 0 || inner == 0 || columns == 0 then new Array[Double](rows * columns)
-    else quietly(NDArray(a, Array(rows, inner)) @@ NDArray(b, Array(inner, columns))).data
-
-  /** In JavaScript, vecxt prints a warning that it is slow for every matrix product, which would be thousands of lines while training. */
-  private def quietly[A](calculation: => A): A = Console.withOut(java.io.OutputStream.nullOutputStream())(calculation)
+  /** `a` as a matrix whose rows are every position along `rows`, and likewise for `columns`. Its elements are only copied if they are not already in order. */
+  private def matrix(a: Named, rows: List[Axis], columns: List[Axis]): NDArray[Double] =
+    val arranged = arrange(a, rows ++ columns, Map.empty)
+    if rows.size == 1 && columns.size == 1 then arranged
+    else
+      val shape = Array(arranged.shape.take(rows.size).product, arranged.shape.drop(rows.size).product)
+      NDArray(if arranged.isColMajor then arranged.data else arranged.toArray, shape)
+    end if
+  end matrix
 
   def repeat(a: Named, axis: Axis, size: Int): Named =
     val axes = a.axes :+ axis

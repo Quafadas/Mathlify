@@ -375,13 +375,32 @@ object Core:
       val scalars = all.collect { case Var(name) => name }
       val ranks = (scalars.map(_ -> 0) ++ all.collect { case Indexed(base, axes) => base -> axes.size }).distinct
       val bothWays = free.find(summed.contains).map(i => s"$i is summed over, but also used outside that sum. Use another letter for one of them")
-      val asNumber = scalars.find((free ++ summed).contains).map(i => s"$i is an index here, so it can't also be a variable")
+      val asNumber = scalars.find((free ++ summed).contains).map { i =>
+        val hint = all.collectFirst(Function.unlift(sumOverSeveral(_, free ++ summed).filter(_.contains(i))))
+        s"$i is an index here, so it can't also be a variable" + hint.fold("")(names =>
+          s". To sum over ${names.init.mkString(", ")} and ${names.last}, write sum_(${names.mkString})"
+        )
+      }
       val rank = ranks.groupMap(_._1)(_._2).toList.sortBy(_._1).collectFirst { case (name, a :: b :: _) =>
         s"$name has ${plural(a, "index", "indices")} in one place and ${plural(b, "index", "indices")} in another"
       }
       bothWays.orElse(asNumber).orElse(rank).toLeft(bound)
     }
   end bindAxes
+
+  /** The indices that were probably meant by `sum_ij x_ij`, which is read as `sum_i (j x_ij)`: that of the sum, and the letters that its body starts with. */
+  private def sumOverSeveral(e: Core, indices: List[String]): Option[List[String]] =
+    def factors(e: Core): List[Core] = e match
+      case Binary(MulOp, l, r) => factors(l) :+ r
+      case Binary(DivOp, l, _) => factors(l)
+      case _                   => List(e)
+    e match
+      case SumOver(axis, body) =>
+        val names = axis.name :: factors(body).map { case Var(name) if name.length == 1 && indices.contains(name) => name; case _ => "" }.takeWhile(_.nonEmpty)
+        Option.when(names.size > 1 && names.distinct == names)(names)
+      case _ => None
+    end match
+  end sumOverSeveral
 
   private[mathlify] def plural(n: Int, one: String, many: String): String = s"$n ${if n == 1 then one else many}"
 
