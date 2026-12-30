@@ -60,6 +60,12 @@ private[mathlify] case class Formula(
     (params.map(shapeOf(_, _)(size)), shapeOf(output, outputRank)(size))
   end shapes
 
+  /** The free sizes, given the shapes of all parameters. Every free size is that of a parameter somewhere, as only parameters can be unknown. */
+  def freeSizes(params: List[List[Int]]): List[Int] =
+    val known = this.params.zip(params).flatMap { case ((name, _), shape) => shape.zipWithIndex.map((size, k) => (name, k) -> size) }
+    free.map((_, group) => known.collectFirst { case (place, size) if group(place) => size }.get)
+  end freeSizes
+
   /** The same formula with other names, for joining it to the layers around it. */
   def rename(f: String => String): List[Line] =
     def go(e: Core): Core = e match

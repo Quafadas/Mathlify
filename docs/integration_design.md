@@ -85,7 +85,7 @@ sealed trait EvalResult[+A]
 | **Evaluate on a backend** | `TensorBackend.eval(expr, env, sizes, order)(using TensorBackend[In, T])` | The same with whole arrays. A backend implements the few operations in `TensorBackend`; `ReferenceBackend` is the simplest one. |
 | **Gradient with indices** | `TensorReverseDiff.gradient(expr, env, sizes, wrt)(using TensorBackend[In, T])` | In `mathlify-ad`. Reverse mode on any backend, for expressions whose result is a number. Gamma and factorials are not supported yet. |
 | **Several lines** | `Line.parse(text): Either[String, List[Line]]` | Named steps, such as `h_k = tanh(sum_j W_kj x_j)`, that later lines can use. Compute them with `TensorBackend.evalLines`, and differentiate the last one with `TensorReverseDiff.gradientLines`. |
-| **Layers** | `layer(text, input)`, `>>`, `&&&`, `***` | In `mathlify-layers`, for the JVM and JS. Network layers whose formulas, inputs and parameters are checked by the compiler. See below. |
+| **Layers** | `layer(text, input)`, `>>`, `&&&`, `***`, `shared` | In `mathlify-layers`, for the JVM and JS. Network layers whose formulas, inputs and parameters are checked by the compiler. See below. |
 | **vecxt** | `import VecxtBackend.given` | In `mathlify-vecxt`, for the JVM and JS. Evaluates and differentiates with vecxt's `NDArray[Double]`. Simple rather than fast. On the JVM, vecxt needs `--add-modules jdk.incubator.vector`. |
 
 For example, one step of training a neural network with one hidden layer, in the browser or on the JVM:
@@ -171,6 +171,34 @@ val z = joined.random((x, x2))((k = 4), (k = 4)).flatMap(joined((x, x2))(_))
 ```
 
 Inputs with different names can also be given as a named tuple. `***` comes before `>>`, so unlike `&&&`, it doesn't need the brackets.
+
+These cover the rest of the wiring:
+
+| | |
+|---|---|
+| `Layer.id[(x : 2)]` | Gives its input as it is, here a matrix. The skip connection above could be `(hidden &&& Layer.id[(x : 2)]) >> add` |
+| `net.pick[(1, 0)]` | Chooses outputs by position, counting from 0: `(1, 0)` swaps two, `(0, 0)` copies the first and `1` keeps only the second |
+| `f.shared(g => ...)` | Uses a layer in several places with the same parameters |
+| `f.loop(3)` | `f >> f >> f` with the same parameters each time |
+| `f.stack[3]` | `f >> f >> f` with different parameters each time |
+| `net.trace(x)(params)` | The value of every line of every layer, to see what happens inside |
+
+For example, a recurrent network that reads two inputs with the same cell:
+
+```scala
+val cell = layer("n_ik = tanh(sum_j h_ij W_jk + sum_j x_ij U_jk)", inputs = ("h", "x"))
+val rnn = cell.shared(c => (c *** Layer.id[(x : 2)]) >> c)
+
+val h0 = mat(Seq(0.0, 0.0))
+val (x1, x2) = (mat(Seq(1.0)), mat(Seq(2.0)))
+val weights = (W = mat(Seq(0.1, 0.2), Seq(0.3, 0.4)), U = mat(Seq(0.5, 0.6)))
+val state = rnn((h0, x1, x2))(weights) // the parameters of cell, once
+```
+
+- **Shared parameters are given once,** and their gradient is that of all the places together. They come before those of the other layers.
+- **The function given to `shared` has to use the layer,** and can't keep it for later. Both are errors when the program runs, not when it is compiled.
+- **The number of times is part of the program for `stack`,** as it decides how many parameters there are. For `loop`, it can be any number.
+- **In a diagram,** a layer whose parameters were used before says so: `Layer 2 (parameters of layer 1)`.
 
 See `MakemoreSuite` for a larger example: a network with embeddings, batch normalisation and cross-entropy that learns to continue names.
 

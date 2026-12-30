@@ -24,7 +24,12 @@ import scala.annotation.implicitNotFound
   * @tparam S
   *   the free sizes of each layer that has any: `(k : Int)`
   */
-final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List[String], private val steps: List[Layer.Step], private val outputs: List[Int]):
+final class Layer[I, O, P <: Tuple, S <: Tuple] private (
+    private val takes: List[String],
+    private val slots: List[Formula],
+    private val steps: List[Layer.Step],
+    private val outputs: List[Layer.Source]
+):
   import Layer.*
 
   private def formulas: List[Formula] = steps.map(_.formula)
@@ -33,20 +38,19 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List
     * in the same order.
     */
   def >>[I2, O2, P2 <: Tuple, S2 <: Tuple](next: Layer[I2, O2, P2, S2])(using Fits[O, I2]): Layer[I, O2, Tuple.Concat[P, P2], Tuple.Concat[S, S2]] =
-    Layer(takes, steps ++ next.after(steps.size, k => Source.Made(outputs(k))), next.outputs.map(_ + steps.size))
+    Layer(takes, slots ++ next.slots, steps ++ next.stepsAfter(this, outputs(_)), next.outputs.map(_.after(steps.size, outputs(_))))
 
   /** Give the same input to this and to `other`, and keep the outputs of both. A layer with several inputs can then join them:
     *
     * {{{
-    * val same = layer("y_i = x_i", input = "x")
     * val add = layer("z_i = a_i + b_i", inputs = ("a", "b"))
-    * val residual = (net &&& same) >> add
+    * val residual = (net &&& Layer.id[(x : 1)]) >> add
     * }}}
     *
     * The brackets are needed, as `>>` comes before `&&&`. The inputs are called what they are in this layer.
     */
   def &&&[I2, O2, P2 <: Tuple, S2 <: Tuple](other: Layer[I2, O2, P2, S2])(using SameInput[I, I2]): Layer[I, Both[O, O2], Tuple.Concat[P, P2], Tuple.Concat[S, S2]] =
-    Layer(takes, steps ++ other.after(steps.size, Source.Input(_)), outputs ++ other.outputs.map(_ + steps.size))
+    Layer(takes, slots ++ other.slots, steps ++ other.stepsAfter(this, Source.Input(_)), outputs ++ other.outputs.map(_.after(steps.size, Source.Input(_))))
 
   /** Put this and `other` side by side, each with its own input and output. The inputs are those of this and then those of `other`, by name or in order:
     *
@@ -59,15 +63,74 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List
     * This comes before `>>`, so `f *** g >> h` is `(f *** g) >> h`.
     */
   def ***[I2, O2, P2 <: Tuple, S2 <: Tuple](other: Layer[I2, O2, P2, S2]): Layer[Both[I, I2], Both[O, O2], Tuple.Concat[P, P2], Tuple.Concat[S, S2]] =
-    Layer(takes ++ other.takes, steps ++ other.after(steps.size, k => Source.Input(k + takes.size)), outputs ++ other.outputs.map(_ + steps.size))
+    def input(k: Int) = Source.Input(k + takes.size)
+    Layer(takes ++ other.takes, slots ++ other.slots, steps ++ other.stepsAfter(this, input), outputs ++ other.outputs.map(_.after(steps.size, input)))
+  end ***
 
-  /** The steps of this, when there are `n` others before them. */
-  private def after(n: Int, input: Int => Source): List[Step] = steps.map(step =>
-    step.copy(from = step.from.map {
-      case Source.Input(k) => input(k)
-      case Source.Made(m)  => Source.Made(m + n)
+  /** Use this layer in several places with the same parameters. They are only given once, and the gradient is that of all the places together.
+    *
+    * {{{
+    * dense.shared(d => (d *** d) >> distance)                    // compare two inputs
+    * cell.shared(c => (c *** Layer.id[(x : 1)]) >> c)            // two steps of a recurrent network
+    * }}}
+    *
+    * Its parameters come before those of the other layers.
+    *
+    * @param network
+    *   given this layer without its parameters. It has to use it, and must not keep it for later.
+    */
+  def shared[I2, O2, P2 <: Tuple, S2 <: Tuple](
+      network: Layer[I, O, EmptyTuple, EmptyTuple] => Layer[I2, O2, P2, S2]
+  ): Layer[I2, O2, Tuple.Concat[P, P2], Tuple.Concat[S, S2]] =
+    val key = new Object
+    val inside = network(Layer(takes, Nil, steps.map(_.mapSlot { case Slot.Own(k) => Slot.Shared(key, k); case other => other }), outputs))
+    require(
+      slots.isEmpty || inside.steps.exists(_.slot match
+        case Slot.Shared(`key`, _) => true;
+        case _                     => false),
+      "The network doesn't use the shared layer"
+    )
+    val bound = inside.steps.map(_.mapSlot {
+      case Slot.Shared(`key`, k) => Slot.Own(k)
+      case Slot.Own(k)           => Slot.Own(k + slots.size)
+      case other                 => other
     })
-  )
+    Layer(inside.takes, slots ++ inside.slots, bound, inside.outputs)
+  end shared
+
+  /** This layer `n` times in a row, with the same parameters each time. */
+  def loop(n: Int)(using Fits[O, I]): Layer[I, O, P, S] =
+    require(n >= 1, s"A layer can't be repeated $n times")
+    (1 until n).foldLeft(this) { (done, _) =>
+      Layer(takes, slots, done.steps ++ after(done.steps.size, 0, done.outputs(_)), outputs.map(_.after(done.steps.size, done.outputs(_))))
+    }
+  end loop
+
+  /** This layer N times in a row, with different parameters each time: `dense.stack[3]` is `dense >> dense >> dense`. */
+  def stack[N <: Int](using n: ValueOf[N], fits: Fits[O, I]): Layer[I, O, Repeat[P, N], Repeat[S, N]] =
+    require(n.value >= 1, s"A layer can't be repeated ${n.value} times")
+    val all = (1 until n.value).foldLeft[Layer[I, O, ?, ?]](this)((done, _) => done >> this)
+    Layer(all.takes, all.slots, all.steps, all.outputs)
+  end stack
+
+  /** Choose, reorder or copy outputs by their positions, counting from 0: `pick[(1, 0)]` swaps two, `pick[(0, 0)]` makes two of the first, and `pick[1]` keeps only the second. */
+  inline def pick[K]: Layer[I, Picked[O, Positions[K]], P, S] =
+    checkPositions[Positions[K], Names[O]]
+    picked(compiletime.constValueTuple[Positions[K]].toList.asInstanceOf[List[Int]])
+  end pick
+
+  /** Called by the code of [[pick]]. */
+  def picked[O2](positions: List[Int]): Layer[I, O2, P, S] = Layer(takes, slots, steps, positions.map(outputs))
+
+  /** The steps of this, when there are others before them. */
+  private def after(stepsBefore: Int, slotsBefore: Int, input: Int => Source): List[Step] =
+    steps.map(step =>
+      step
+        .copy(from = step.from.map(_.after(stepsBefore, input)))
+        .mapSlot { case Slot.Own(k) => Slot.Own(k + slotsBefore); case other => other }
+    )
+
+  private def stepsAfter(before: Layer[?, ?, ?, ?], input: Int => Source): List[Step] = after(before.steps.size, before.slots.size, input)
 
   /** The whole calculation, with the names of each layer numbered: `h1_k = tanh(sum_j W1_kj x_j + b1_k)` and so on. */
   def lines: List[Line] = numbered.flatMap(_.lines)
@@ -87,31 +150,52 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List
     def escaped(text: String) = text.replace("&", "#amp;").replace("\"", "#quot;").replace("<", "#lt;").replace(">", "#gt;")
     val inputBoxes = takes.zipWithIndex.map { (name, k) =>
       // With the indices of the first layer that uses it
-      val indices = steps.flatMap(step => step.formula.inputs.zip(step.from).collectFirst { case ((own, _), Source.Input(`k`)) => step.formula.indicesOf(own) }).head
+      val indices =
+        steps.flatMap(step => step.formula.inputs.zip(step.from).collectFirst { case ((own, _), Source.Input(`k`)) => step.formula.indicesOf(own) }).headOption.getOrElse(Nil)
       s"input${k + 1}([\"${escaped(variable(name, indices))}\"])"
     }
-    val layerBoxes = formulas.zipWithIndex.map { (f, n) =>
-      s"layer${n + 1}[\"${(s"<b>Layer ${n + 1}</b>" :: f.lines.map(line => escaped(formula(line)))).mkString("<br/>")}\"]"
+    val layerBoxes = steps.zipWithIndex.map { (step, n) =>
+      val first = firstUse(step.slot)
+      val title = s"<b>Layer ${n + 1}</b>" + (if first < n && step.formula.params.nonEmpty then s" (parameters of layer ${first + 1})" else "")
+      s"layer${n + 1}[\"${(title :: step.formula.lines.map(line => escaped(formula(line)))).mkString("<br/>")}\"]"
     }
+    def box(source: Source) = source match
+      case Source.Input(k) => s"input${k + 1}"
+      case Source.Made(n)  => s"layer${n + 1}"
     val arrows = steps.zipWithIndex.flatMap { (step, n) =>
       step.formula.inputs.zip(step.from).map { case ((name, _), source) =>
-        val (from, made) = source match
-          case Source.Input(k) => (s"input${k + 1}", takes(k))
-          case Source.Made(m)  => (s"layer${m + 1}", formulas(m).output)
+        val made = source.pick(takes, formulas.map(_.output))
         val label = if step.from.size > 1 || name != made then s"|\"${escaped(variable(name, Nil))}\"|" else ""
-        s"$from -->$label layer${n + 1}"
+        s"${box(source)} -->$label layer${n + 1}"
       }
     }
-    val style = List("classDef output stroke-width:4px", s"class ${outputs.map(n => s"layer${n + 1}").mkString(",")} output")
+    val style = List("classDef output stroke-width:4px", s"class ${outputs.map(box).distinct.mkString(",")} output")
     ("flowchart TD" :: (inputBoxes ++ layerBoxes ++ arrows ++ style).map("  " + _)).mkString("\n")
   end flowchart
 
   /** The output, or everything that is wrong with the sizes of the arrays. Several inputs are a named tuple: `net((x = a, y = b))(params)`. So are several outputs. */
   def apply[In, T](in: Ranked[In, Rank[I]])(params: Params[In, P])(using backend: TensorBackend[In, T]): Either[String, Arrays[In, O]] =
+    values(in, params).map(result(inputs(in), _))
+
+  /** Like [[apply]], but with everything on the way to the output, layer by layer. */
+  def trace[In, T](in: Ranked[In, Rank[I]])(params: Params[In, P])(using backend: TensorBackend[In, T]): Either[String, List[Traced[In]]] =
+    values(in, params).map { all =>
+      val known = arrays(params, slots)
+      steps.zip(lastLines).zipWithIndex.map { case ((step, last), n) =>
+        val lines = step.formula.lines
+        val own = step.slot match
+          case Slot.Own(k) => known(k)
+          case _           => Nil // `values` has checked that there are none of these
+        Traced(n + 1, lines.zip(all.slice(last + 1 - lines.size, last + 1)), step.formula.params.map(_._1).zip(own))
+      }
+    }
+
+  /** The value of every line. */
+  private def values[In, T](in: Ranked[In, Rank[I]], params: Params[In, P])(using backend: TensorBackend[In, T]): Either[String, List[In]] =
     for
-      env <- environment(inputs(in), arrays(params, formulas), formulas.size)
-      values <- TensorBackend.evalLines(lines, env)
-    yield result(values)
+      env <- environment(inputs(in), arrays(params, slots), steps.size)
+      values <- if steps.isEmpty then Right(Nil) else TensorBackend.evalLines(lines, env)
+    yield values
 
   /** The gradient of a loss by every parameter.
     *
@@ -124,15 +208,17 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List
       loss: Layer[X, Output[L, 0], Q, R]
   )(in: Ranked[In, Rank[I]], params: Params[In, P], data: Params[In, Q])(using backend: TensorBackend[In, T], fits: Fits[O, X]): Either[String, Gradient[In, O, P]] =
     val all = this >> loss
-    val trained = all.numbered.take(formulas.size)
+    val trained = slots.indices.toList.map(all.slotNames)
+    // The last line has to be the loss, and it usually is
+    val lines = if all.outputs == List(Source.Made(all.steps.size - 1)) then all.lines else all.lines :+ Line(Some("the loss"), Nil, Core.Var(all.nameOf(all.outputs.head)))
     for
-      env <- all.environment(inputs(in), arrays(params, formulas) ++ arrays(data, loss.formulas), formulas.size)
-      g <- TensorReverseDiff.gradientLines(all.lines, env, wrt = Some(trained.flatMap(_.params).toSet))
+      env <- all.environment(inputs(in), arrays(params, slots) ++ arrays(data, loss.slots), steps.size)
+      g <- TensorReverseDiff.gradientLines(lines, env, wrt = Some(trained.flatten.toSet))
     yield new Gradient(
       Ranked.unchecked(g.value),
-      result(g.values),
-      group(trained.map(_.params.map(g.partials))),
-      formulas.map(_.params.size)
+      result(inputs(in), g.values),
+      group(trained.map(_.map(g.partials))),
+      slots.map(_.params.size)
     )
     end for
   end gradient
@@ -146,20 +232,27 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List
     */
   def random[In, T](in: Ranked[In, Rank[I]], seed: Int = 1)(sizes: Sizes[S])(using backend: TensorBackend[In, T]): Either[String, Params[In, P]] =
     val random = scala.util.Random(seed)
-    val asked = groups[Int](sizes, formulas.map(_.free.size))
+    val asked = groups[Int](sizes, slots.map(_.free.size))
     val inputShapes = inputs(in).map(backend.shape)
-    val start = (List.empty[String], List.empty[List[List[Int]]], Vector.empty[List[Int]])
-    val (problems, shapes, _) = steps.zip(asked).zipWithIndex.foldLeft(start) { case ((problems, shapes, made), ((step, sizes), n)) =>
+    val start = (List.empty[String], Map.empty[Slot, List[List[Int]]], Vector.empty[List[Int]])
+    val (problems, shapes, _) = steps.zipWithIndex.foldLeft(start) { case ((problems, shapes, made), (step, n)) =>
       val formula = step.formula
       val in = step.from.map(_.pick(inputShapes, made))
-      val (params, out) = formula.shapes(in, sizes)
-      val tooSmall = formula.free.zip(sizes).collect { case ((name, _), size) if size < 1 => s"$name should be at least 1, not $size" }
+      // A layer that was used before already has its parameters, and so its sizes
+      val before = shapes.get(step.slot)
+      val sizes = (before, step.slot) match
+        case (Some(params), _)   => formula.freeSizes(params)
+        case (None, Slot.Own(k)) => asked(k)
+        case (None, _)           => formula.free.map(_ => 1)
+      val (fitting, out) = formula.shapes(in, sizes)
+      val params = before.getOrElse(fitting)
+      val tooSmall = if before.nonEmpty then Nil else formula.free.zip(sizes).collect { case ((name, _), size) if size < 1 => s"$name should be at least 1, not $size" }
       // The input can contradict itself, as x_ii has to be square
       val (mismatches, _) = formula.check(in.map(_.map(Some(_))), sources(step), formula.params.map(_._1).zip(params).toMap)
-      (problems ++ (tooSmall ++ mismatches).map(m => s"Layer ${n + 1}: $m"), shapes :+ params, made :+ out)
+      (problems ++ escaped(step).toList ++ (tooSmall ++ mismatches).map(m => s"Layer ${n + 1}: $m"), shapes.updated(step.slot, params), made :+ out)
     }
     def array(shape: List[Int]): In = backend.fromElements(shape, Vector.fill(shape.product)(random.nextDouble() - 0.5))
-    if problems.isEmpty then Right(group(shapes.map(_.map(array)))) else Left(problems.mkString("\n"))
+    if problems.isEmpty then Right(group(slots.indices.toList.map(k => shapes(Slot.Own(k)).map(array)))) else Left(problems.mkString("\n"))
     end if
   end random
 
@@ -167,18 +260,29 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List
   private lazy val numbered: List[Numbered] =
     val single = formulas.size == 1
     steps.zipWithIndex
-      .foldLeft(Vector.empty[Numbered]) { case (before, (Step(formula, from), n)) =>
+      .foldLeft(Vector.empty[Numbered]) { case (before, (Step(formula, from, slot), n)) =>
         val fromBefore = formula.inputs.map(_._1).zip(from.map(_.pick(inputNames, before.map(_.made)))).toMap
-        def name(own: String) = fromBefore.getOrElse(own, if single then own else number(own, n + 1))
-        before :+ Numbered(formula.rename(name), formula.params.map((own, _) => name(own)), name(formula.output))
+        val params = formula.params.map(_._1)
+        // Shared parameters have the number of the first layer that uses them
+        def name(own: String) = fromBefore.getOrElse(own, if single then own else number(own, (if params.contains(own) then firstUse(slot) else n) + 1))
+        before :+ Numbered(formula.rename(name), params.map(name), name(formula.output))
       }
       .toList
   end numbered
 
+  private def firstUse(slot: Slot): Int = steps.indexWhere(_.slot == slot)
+
+  /** The numbered names of the parameters in a slot. */
+  private def slotNames(k: Int): List[String] = numbered(firstUse(Slot.Own(k))).params
+
+  private def nameOf(source: Source): String = source.pick(inputNames, numbered.map(_.made))
+
+  /** The position of the last line of each step. */
+  private def lastLines: List[Int] = formulas.map(_.lines.size).scanLeft(-1)(_ + _).tail
+
   /** What [[apply]] gives, from the value of every line. */
-  private def result[In](values: List[In]): Arrays[In, O] =
-    val last = formulas.map(_.lines.size).scanLeft(-1)(_ + _).tail
-    (outputs.map(n => values(last(n))) match
+  private def result[In](in: List[In], values: List[In]): Arrays[In, O] =
+    (outputs.map(_.pick(in, lastLines.map(values))) match
       case List(one) => one
       case several   => Tuple.fromArray(several.toArray[Any])
     ).asInstanceOf[Arrays[In, O]]
@@ -202,24 +306,43 @@ final class Layer[I, O, P <: Tuple, S <: Tuple] private (private val takes: List
     step.from.map(_.pick(names, steps.indices.map(n => s"layer ${n + 1} makes")))
   end sources
 
+  /** The problem if a layer given to the function of [[shared]] is used outside it. */
+  private def escaped(step: Step): Option[String] = step.slot match
+    case Slot.Shared(_, _) => Some("A shared layer can only be used inside the function given to `shared`")
+    case Slot.Own(_)       => None
+
   /** Every array by its numbered name, once all sizes are known to fit.
     *
+    * @param params
+    *   those of each slot
     * @param layers
-    *   how many of the formulas are layers. The rest are the loss.
+    *   how many of the steps are layers. The rest are the loss.
     */
   private def environment[In, T](in: List[In], params: List[List[In]], layers: Int)(using backend: TensorBackend[In, T]): Either[String, Map[String, In]] =
     val inputShapes = in.map(backend.shape(_).map(Option(_)))
-    val start = (List.empty[String], Vector.empty[List[Option[Int]]])
-    val (problems, _) = steps.zip(params).zipWithIndex.foldLeft(start) { case ((problems, made), ((step, arrays), n)) =>
-      val formula = step.formula
-      val (more, out) = formula.check(step.from.map(_.pick(inputShapes, made)), sources(step), formula.params.map(_._1).zip(arrays.map(backend.shape)).toMap)
-      (problems ++ more.map(m => (if n < layers then s"Layer ${n + 1}: " else "Loss: ") + m), made :+ out)
-    }
-    Either.cond(problems.isEmpty, numbered.zip(params).flatMap((layer, arrays) => layer.params.zip(arrays)).toMap ++ inputNames.zip(in), problems.mkString("\n"))
+    def check: (List[String], Vector[List[Option[Int]]]) =
+      steps.zipWithIndex.foldLeft((List.empty[String], Vector.empty[List[Option[Int]]])) { case ((problems, made), (step, n)) =>
+        val formula = step.formula
+        val arrays = step.slot match
+          case Slot.Own(k) => params(k)
+          case _           => Nil
+        val (more, out) = formula.check(step.from.map(_.pick(inputShapes, made)), sources(step), formula.params.map(_._1).zip(arrays.map(backend.shape)).toMap)
+        (problems ++ more.map(m => (if n < layers then s"Layer ${n + 1}: " else "Loss: ") + m), made :+ out)
+      }
+    val problems = steps.flatMap(escaped).distinct match
+      case Nil  => check._1
+      case some => some
+    Either.cond(problems.isEmpty, slots.indices.flatMap(k => slotNames(k).zip(params(k))).toMap ++ inputNames.zip(in), problems.mkString("\n"))
   end environment
 end Layer
 
 object Layer:
+  /** A layer that gives its input, or inputs, as they are: `Layer.id[(x : 2)]` for a matrix. It has no formula, so it isn't in [[Layer.lines]] or a box in the diagram. */
+  inline def id[F]: Layer[F, F, EmptyTuple, EmptyTuple] = wires(compiletime.constValueTuple[Names[F]].toList.asInstanceOf[List[String]])
+
+  /** Called by the code of [[id]]. */
+  def wires[F](names: List[String]): Layer[F, F, EmptyTuple, EmptyTuple] = Layer(names, Nil, Nil, names.indices.toList.map(Source.Input(_)))
+
   /** Evidence that the output of one layer can be the input of the next. */
   @implicitNotFound(
     "These layers don't fit together, as the numbers of indices are different. The first one makes ${Out}, and the next one takes ${In}. To give a layer several inputs, put brackets around the &&& before it: (f &&& g) >> h"
@@ -239,6 +362,48 @@ object Layer:
   /** The numbers of indices without the names, which don't have to be the same for layers to fit. */
   type Ranks[F] = F match
     case NamedTuple[names, ranks] => ranks
+
+  type Names[F] <: Tuple = F match
+    case NamedTuple[names, ranks] => names
+
+  /** The positions given to [[Layer.pick]], which can be one or a tuple. */
+  type Positions[K] <: Tuple = K match
+    case Int    => K *: EmptyTuple
+    case h *: t => h *: t
+
+  type Picked[F, Ks <: Tuple] = F match
+    case NamedTuple[names, ranks] => NamedTuple[At[names, Ks], At[ranks, Ks]]
+
+  type At[T <: Tuple, Ks <: Tuple] <: Tuple = Ks match
+    case EmptyTuple => EmptyTuple
+    case k *: ks    => Nth[T, k] *: At[T, ks]
+
+  type Nth[T <: Tuple, K] = T match
+    case h *: t =>
+      K match
+        case 0                        => h
+        case compiletime.ops.int.S[k] => Nth[t, k]
+
+  /** T, N times in a row. */
+  type Repeat[T <: Tuple, N <: Int] <: Tuple = N match
+    case 0                        => EmptyTuple
+    case compiletime.ops.int.S[n] => Tuple.Concat[T, Repeat[T, n]]
+
+  /** Whether T has an element at position K. */
+  type Has[T <: Tuple, K] <: Boolean = T match
+    case EmptyTuple => false
+    case h *: t     =>
+      K match
+        case 0                        => true
+        case compiletime.ops.int.S[k] => Has[t, k]
+        case _                        => false
+
+  /** A compile error unless `Outputs` has something at all these positions. */
+  inline def checkPositions[Ks <: Tuple, Outputs <: Tuple]: Unit = inline compiletime.erasedValue[Ks] match
+    case _: EmptyTuple => ()
+    case _: (k *: ks)  =>
+      inline if compiletime.constValue[Has[Outputs, k]] then checkPositions[ks, Outputs]
+      else compiletime.error("There is no output at one of these positions. They count from 0")
 
   /** What a layer makes: an array, or a named tuple of them if it has several outputs. */
   type Arrays[In, F] = F match
@@ -305,12 +470,38 @@ object Layer:
     def pick[A](inputs: Seq[A], made: Seq[A]): A = this match
       case Input(k) => inputs(k)
       case Made(n)  => made(n)
+
+    /** The same with `n` other steps before, which provide the inputs. */
+    def after(n: Int, input: Int => Source): Source = this match
+      case Input(k) => input(k)
+      case Made(m)  => Made(m + n)
   end Source
+
+  /** Which parameters a step uses: some of the network's own, counting from 0, or those of a layer that is being shared. */
+  private enum Slot:
+    case Own(k: Int)
+    case Shared(key: AnyRef, k: Int)
+  end Slot
 
   /** @param from
     *   where each input of the formula comes from
     */
-  private case class Step(formula: Formula, from: List[Source])
+  private case class Step(formula: Formula, from: List[Source], slot: Slot):
+    def mapSlot(f: Slot => Slot): Step = copy(slot = f(slot))
+  end Step
+
+  /** One layer of a calculation, as given by [[Layer.trace]].
+    *
+    * @param number
+    *   as in messages and diagrams, counting from 1
+    * @param lines
+    *   each line of its formula, as it was written, and its value. The last one is the output.
+    * @param params
+    *   by name
+    */
+  case class Traced[In](number: Int, lines: List[(Line, In)], params: List[(String, In)]):
+    def output: In = lines.last._2
+  end Traced
 
   /** @param made
     *   the name of the output
@@ -320,7 +511,7 @@ object Layer:
   /** Called by the code that [[layer]] generates, which has checked the formula and worked out the types. */
   def fromFormula[I, O, P <: Tuple, S <: Tuple](text: String, inputs: List[String]): Layer[I, O, P, S] =
     val formula = Formula.parse(text, inputs).fold(m => throw IllegalArgumentException(m), identity)
-    Layer(inputs, List(Step(formula, inputs.indices.toList.map(Source.Input(_)))), List(0))
+    Layer(inputs, List(formula), List(Step(formula, inputs.indices.toList.map(Source.Input(_)), Slot.Own(0))), List(Source.Made(0)))
   end fromFormula
 
   /** `W1` for the W of layer 1. A name that ends in a digit is kept apart from its number, as `x1` in layer 2 is not `x` in layer 12. */
